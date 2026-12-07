@@ -2568,3 +2568,222 @@ body.is-admin .calendar-day-cell.has-copied-active .day-cell-actions {
   --mobile-scale: 1 !important;
   border: none !important;
 }
+
+
+/* ==========================================================================
+   L2 5x2 — EDITOR DE HORÁRIOS/INTERVALOS, ATALHOS PLANTÃO PARCIAL & AVISOS A/B/C
+   ========================================================================== */
+.shift-worker-row.shift-worker-card-row {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 0.42rem !important;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0.5rem 0.55rem;
+}
+
+.shift-worker-main-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.shift-worker-card-row select.worker-name-select {
+  flex: 1 1 160px !important;
+  min-width: 140px !important;
+  height: 36px !important;
+}
+
+.shift-worker-card-row select.worker-color-select {
+  flex: 0 0 132px !important;
+  width: 132px !important;
+  height: 36px !important;
+}
+
+.plantao-quick-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  padding: 0.35rem 0.45rem;
+  background: #fff7ed;
+  border: 1px dashed #fdba74;
+  border-radius: 6px;
+}
+
+.plantao-quick-presets.hidden {
+  display: none !important;
+}
+
+.plantao-presets-label {
+  font-size: 0.69rem;
+  font-weight: 800;
+  color: #c2410c;
+  margin-right: 0.15rem;
+}
+
+.btn-plantao-preset {
+  background: #ffffff;
+  border: 1px solid #fb923c;
+  color: #9a3412;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.18rem 0.48rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.btn-plantao-preset:hover,
+.btn-plantao-preset.active {
+  background: #ea580c;
+  border-color: #c2410c;
+  color: #ffffff;
+}
+
+.worker-time-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  padding-top: 0.25rem;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.worker-time-editor.hidden {
+  display: none !important;
+}
+
+.worker-time-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex-wrap: wrap;
+}
+
+.time-mini-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.time-mini-sep {
+  font-size: 0.68rem;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.time-mini-input {
+  height: 28px;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #0f172a;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-family: inherit;
+}
+
+.time-mini-input:focus {
+  border-color: #0284c7;
+  background: #ffffff;
+  outline: none;
+}
+
+/* PAINEL DE AVISOS INFORMATIVOS (MODAL E ABAIXO DO CALENDÁRIO ADMIN) */
+.edit-slot-live-warnings,
+.admin-warnings-panel {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  border-radius: 10px;
+  padding: 0.65rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
+}
+
+.edit-slot-live-warnings.hidden,
+.admin-warnings-panel.hidden {
+  display: none !important;
+}
+
+.edit-slot-live-warnings {
+  max-height: 185px;
+  overflow-y: auto;
+}
+
+.schedule-warnings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: #92400e;
+}
+
+.schedule-warnings-sub {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #b45309;
+}
+
+.schedule-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.schedule-warning-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.42rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.38;
+  padding: 0.38rem 0.55rem;
+  border-radius: 6px;
+}
+
+.schedule-warning-item.warn-item-warning {
+  background: #ffffff;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.schedule-warning-item.warn-item-error {
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #9f1239;
+}
+
+.schedule-warning-item .warn-icon {
+  flex-shrink: 0;
+  line-height: 1.25;
+}
+
+@media (max-width: 560px) {
+  .shift-worker-card-row select.worker-name-select,
+  .shift-worker-card-row select.worker-color-select {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+  }
+
+  .form-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .time-mini-input {
+    font-size: 0.72rem;
+  }
+}
