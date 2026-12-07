@@ -878,10 +878,7 @@
           </table>
         </div>
 
-        <!-- Informative note -->
-        <div style="margin-top: 1rem; padding: 0.6rem 0.75rem; background: rgba(56, 189, 248, 0.06); border-left: 3px solid #38bdf8; border-radius: 4px; font-size: 0.76rem; color: var(--text-muted);">
-          <strong style="color: #38bdf8;">Regra L2:</strong> Plantonista Carlos atua fixo no Slot 2 aos fins de semana. As duplas revezam sábados e domingos com folga de sexta-feira garantida (Sexta Verde) para a equipe que folga no sábado.
-        </div>
+
 
       </div>
       <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
@@ -1249,21 +1246,7 @@ class Store {
       storedEmps = [];
     }
     storedEmps = storedEmps.filter(emp => !l1Names.includes((emp.name || '').trim().toUpperCase()));
-    // Garantir que CARLOS tenha perfil PLANTONISTA para a matriz de 4 balconistas + 1 plantonista
-    storedEmps = storedEmps.map(emp => {
-      if ((emp.name || '').trim().toUpperCase() === 'CARLOS') {
-        return {
-          ...emp,
-          role: emp.role === 'Folguista' ? 'Plantonista' : (emp.role || 'Plantonista'),
-          prefShift: 'PLANTONISTA',
-          plantaoDays: Array.isArray(emp.plantaoDays) ? emp.plantaoDays : [],
-          plantaoShift: emp.plantaoShift || '2',
-          onCallDays: Array.isArray(emp.onCallDays) ? emp.onCallDays : [],
-          onCallShift: emp.onCallShift || '2'
-        };
-      }
-      return emp;
-    });
+
     if (storedEmps.length === 0) {
       storedEmps = DEFAULT_EMPLOYEES;
     }
@@ -1741,14 +1724,32 @@ const store = new Store();
 window.store = store;
 
 /**
- * SCHEDULER.JS - Motor da Farmácia: Escala 6x1 Fiel à Imagem 3
+ * SCHEDULER.JS - Motor da Loja 2 (L2): Regime Exclusivo 5x2 (a partir de 2026-12)
+ * Etapa 1: Regime antigo 6x1 retirado; base exclusiva 5x2 pronta para regras detalhadas da Etapa 2.
  */
 class PharmacyScheduler {
   constructor(store) {
     this.store = store;
+    this.storeId = 'loja2';
+    this.regime = '5x2';
+    this.effectiveFromYearMonth = '2026-12';
+  }
+
+  isProtectedHistoricalMonth(yearMonthKey) {
+    return Boolean(yearMonthKey && yearMonthKey < this.effectiveFromYearMonth);
   }
 
   generateMonthSchedule(year, month) {
+    const yearMonthKey = `${year}-${String(month).padStart(2, '0')}`;
+
+    if (this.isProtectedHistoricalMonth(yearMonthKey)) {
+      throw new Error('Meses anteriores a Dezembro/2026 são histórico preservado e não podem ser regenerados.');
+    }
+
+    return this.generateFiveByTwoSchedule(year, month);
+  }
+
+  generateFiveByTwoSchedule(year, month) {
     const yearMonthKey = `${year}-${String(month).padStart(2, '0')}`;
     const rawActiveEmployees = this.store.getMonthEmployees(yearMonthKey);
     const selectedEmployeeIds = this.store.getMonthSelectedEmployeeIds(yearMonthKey);
@@ -1756,7 +1757,7 @@ class PharmacyScheduler {
       throw new Error('Nenhum funcionário ativo selecionado para a escala deste mês.');
     }
 
-    // 1. Deduplica funcionários por nome sanitizado
+    // Deduplica funcionários ativos selecionados por nome sanitizado
     const uniqueEmployeesMap = new Map();
     rawActiveEmployees.forEach(emp => {
       const cleanName = (emp.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
@@ -1766,153 +1767,15 @@ class PharmacyScheduler {
     });
 
     const activeEmployees = Array.from(uniqueEmployeesMap.values());
-    const fullTimeEmps = activeEmployees.filter(e => e.prefShift !== 'PLANTONISTA');
+    const regularEmps = activeEmployees.filter(e => e.prefShift !== 'PLANTONISTA');
     const plantonistas = activeEmployees.filter(e => e.prefShift === 'PLANTONISTA');
-    let empsList = fullTimeEmps.length > 0 ? fullTimeEmps : activeEmployees;
-
-    // Pareamento L2 de Novato + Experiente quando há 4 balconistas
-    if (empsList.length === 4) {
-      const novatos = empsList.filter(e => {
-        const n = (e.name || '').toUpperCase();
-        return n.includes('LIVIA') || n.includes('LÍVIA') || n.includes('MATHEUS');
-      });
-      const experientes = empsList.filter(e => !novatos.includes(e));
-      if (novatos.length === 2 && experientes.length === 2) {
-        empsList = [novatos[0], experientes[0], novatos[1], experientes[1]];
-      }
-    }
-    const numEmps = empsList.length;
+    const empsList = regularEmps.length > 0 ? regularEmps : activeEmployees;
 
     const daysInMonth = new Date(year, month, 0).getDate();
     const daysSchedule = {};
 
-    // Identifica todas as sextas-feiras do mês
-    const fridaysInMonth = [];
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dt = new Date(year, month - 1, d);
-      if (dt.getDay() === 5) {
-        fridaysInMonth.push(d);
-      }
-    }
-
-    const numFridays = fridaysInMonth.length;
-
-    // Regra de Priorização de Semanas para Folgas de Sexta:
-    // - 4 colaboradores em 4 semanas: todas as 4 semanas (índices 0, 1, 2, 3).
-    // - 4 colaboradores em 5 semanas: semanas 2, 3, 4 e 5 (índices 1, 2, 3, 4) -> 1ª semana sem folga verde.
-    let candidateFridayIndices = [];
-    if (numFridays === 4) {
-      if (numEmps === 2) candidateFridayIndices = [1, 2];
-      else if (numEmps === 3) candidateFridayIndices = [1, 2, 3];
-      else if (numEmps === 4) candidateFridayIndices = [0, 1, 2, 3];
-      else candidateFridayIndices = [1, 2, 3];
-    } else if (numFridays === 5) {
-      if (numEmps === 2) candidateFridayIndices = [1, 2];
-      else if (numEmps === 3) candidateFridayIndices = [1, 2, 3];
-      else if (numEmps === 4) candidateFridayIndices = [1, 2, 3, 4];
-      else candidateFridayIndices = [1, 2, 3, 4];
-    } else {
-      if (numEmps >= numFridays) {
-        candidateFridayIndices = Array.from({ length: numFridays }, (_, i) => i);
-      } else {
-        candidateFridayIndices = Array.from({ length: Math.min(numEmps, numFridays - 1) }, (_, i) => i + 1);
-      }
-    }
-
-    // Âncora perpétua da L2: Segunda-feira 02/11/2026 (mod4 === 0 na Semana 1 de Novembro/2026)
-    const epochMonday = new Date(2026, 10, 2);
-
-    // Identifica se há alguém com preferência explícita de noite de Seg-Qui
-    const explicitNightEmp = empsList.find(e => e.prefShift === 'NIGHT_WEEKDAY');
-
-    // Referências para equipe de 4 balconistas (L2: Dupla 1 = LIVIA/NATÁLIA, Dupla 2 = MATHEUS/SALETE)
-    const novatoM = empsList.find(e => (e.name || '').toUpperCase().includes('MATHEUS')) || empsList[0];
-    const novataF = empsList.find(e => ((e.name || '').toUpperCase().includes('LIVIA') || (e.name || '').toUpperCase().includes('LÍVIA'))) || empsList[1];
-    const expSalete = empsList.find(e => (e.name || '').toUpperCase().includes('SALETE')) || empsList[2];
-    const expNatalia = empsList.find(e => ((e.name || '').toUpperCase().includes('NATALIA') || (e.name || '').toUpperCase().includes('NATÁLIA'))) || empsList[3];
-
-    // ====================================================================
-    // MAPEAMENTO DE FOLGA VERDE (SEXTA-FEIRA)
-    // REGRA MANDATÓRIA: Quem folga na sexta-feira (GREEN) OBRIGATORIAMENTE
-    // está de folga no Sábado e trabalha no Domingo dessa mesma semana.
-    // ====================================================================
-    const fridayOffMap = {}; // fDay -> Set of greenEmpNames
-    const satOffByFridayMap = {}; // fDay -> Array of employees off on Saturday & working Sunday
-    const assignedGreenEmployees = new Set();
-    const maxGreensPerFriday = (numEmps >= 5) ? 2 : 1;
-
-    fridaysInMonth.forEach(fDay => { fridayOffMap[fDay] = new Set(); });
-
-    candidateFridayIndices.forEach(fIdx => {
-      const fDay = fridaysInMonth[fIdx];
-      const mondayDate = new Date(year, month - 1, fDay - 4);
-      const daysDiff = Math.round((mondayDate - epochMonday) / (24 * 60 * 60 * 1000));
-      const globalWeekIdx = Math.floor(daysDiff / 7);
-      const mod3 = ((globalWeekIdx % 3) + 3) % 3;
-      const mod4 = ((globalWeekIdx % 4) + 4) % 4;
-      const isEvenWeek = (globalWeekIdx % 2 === 0);
-
-      // Determina TODOS os funcionários que FOLGAM no sábado e TRABALHAM no domingo dessa semana
-      let satOffEmps = [];
-      if (numEmps === 1) {
-        satOffEmps = !isEvenWeek ? [empsList[0]] : [];
-      } else if (numEmps === 2) {
-        satOffEmps = [isEvenWeek ? empsList[0] : empsList[1]];
-      } else if (numEmps === 3) {
-        if (explicitNightEmp) {
-          const rotEmps = empsList.filter(e => e !== explicitNightEmp);
-          const rotEmp1 = rotEmps[0] || empsList[0];
-          const rotEmp2 = rotEmps[1] || empsList[1];
-          satOffEmps = [(mod4 === 0 || mod4 === 3) ? explicitNightEmp : (mod4 === 1 ? rotEmp2 : rotEmp1)];
-        } else {
-          satOffEmps = [empsList[mod3]];
-        }
-      } else if (numEmps === 4) {
-        // Metodologia Oficial L2 (Ciclo de 4 semanas):
-        // mod4===0: Sáb trabalham MATHEUS/SALETE | Folgam Sáb e trabalham Dom: NATÁLIA (prioridade GREEN) e LIVIA
-        // mod4===1: Sáb trabalham LIVIA/NATÁLIA  | Folgam Sáb e trabalham Dom: SALETE (prioridade GREEN) e MATHEUS
-        // mod4===2: Sáb trabalham SALETE/MATHEUS | Folgam Sáb e trabalham Dom: LIVIA (prioridade GREEN) e NATÁLIA
-        // mod4===3: Sáb trabalham NATÁLIA/LIVIA  | Folgam Sáb e trabalham Dom: MATHEUS (prioridade GREEN) e SALETE
-        if (mod4 === 0) satOffEmps = [expNatalia, novataF];
-        else if (mod4 === 1) satOffEmps = [expSalete, novatoM];
-        else if (mod4 === 2) satOffEmps = [novataF, expNatalia];
-        else satOffEmps = [novatoM, expSalete];
-      } else if (numEmps === 5) {
-        const w3 = empsList[(3 + globalWeekIdx * 2) % 5];
-        const w4 = empsList[(4 + globalWeekIdx * 2) % 5];
-        satOffEmps = [w3, w4];
-      } else {
-        const half = Math.ceil(numEmps / 2);
-        satOffEmps = isEvenWeek ? empsList.slice(half) : empsList.slice(0, half);
-      }
-
-      satOffByFridayMap[fDay] = satOffEmps;
-
-      let assigned = 0;
-      satOffEmps.forEach(emp => {
-        if (emp && assigned < maxGreensPerFriday && !assignedGreenEmployees.has(emp.name)) {
-          fridayOffMap[fDay].add(emp.name);
-          assignedGreenEmployees.add(emp.name);
-          assigned++;
-        }
-      });
-    });
-
-    // --- PASSO 2: Se algum colaborador ainda não recebeu folga verde, só pode receber
-    //     em uma sexta candidata em que ele TAMBÉM esteja folgando no sábado e trabalhando no domingo. ---
-    empsList.forEach(emp => {
-      if (!assignedGreenEmployees.has(emp.name)) {
-        for (const fIdx of candidateFridayIndices) {
-          const fDay = fridaysInMonth[fIdx];
-          const allowedSatOff = satOffByFridayMap[fDay] || [];
-          if (fridayOffMap[fDay].size < maxGreensPerFriday && allowedSatOff.some(e => e && e.name === emp.name)) {
-            fridayOffMap[fDay].add(emp.name);
-            assignedGreenEmployees.add(emp.name);
-            break;
-          }
-        }
-      }
-    });
+    // Base estrutural 5x2 da Etapa 1 (regras completas de turnos, duplas e folgas serão concluídas na Etapa 2)
+    const epochMonday = new Date(2026, 10, 30); // Segunda-feira 30/11/2026 (semana de entrada de Dez/2026)
 
     for (let day = 1; day <= daysInMonth; day++) {
       const date = new Date(year, month - 1, day);
@@ -1920,283 +1783,25 @@ class PharmacyScheduler {
       const dayKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const slots = [[], [], []];
 
-      // Determina a semana global contínua (Segunda a Domingo)
       const diffToMon = (dayOfWeek === 0 ? 6 : dayOfWeek - 1);
       const mondayDate = new Date(year, month - 1, day - diffToMon);
       const daysDiff = Math.round((mondayDate - epochMonday) / (24 * 60 * 60 * 1000));
       const globalWeekIdx = Math.floor(daysDiff / 7);
-      const mod3 = ((globalWeekIdx % 3) + 3) % 3;
-      const mod4 = ((globalWeekIdx % 4) + 4) % 4;
       const isEvenWeek = (globalWeekIdx % 2 === 0);
 
-      if (numEmps === 1) {
-        const emp = empsList[0];
-        const sIdx = isEvenWeek ? 0 : 2;
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-          slots[sIdx].push({ employeeName: emp.name, color: 'NORMAL' });
-        } else if (dayOfWeek === 5) {
-          const isGreen = fridayOffMap[day] && fridayOffMap[day].has(emp.name);
-          if (isGreen) {
-            slots[1].push({ employeeName: emp.name, color: 'GREEN' });
-          } else {
-            slots[sIdx].push({ employeeName: emp.name, color: 'NORMAL' });
-          }
-        } else if (dayOfWeek === 6 && isEvenWeek) {
-          slots[0].push({ employeeName: emp.name, color: 'RED' });
-        } else if (dayOfWeek === 0 && !isEvenWeek) {
-          slots[0].push({ employeeName: emp.name, color: 'RED' });
-        }
-
-      } else if (numEmps === 2) {
-        const empA = empsList[0];
-        const empB = empsList[1];
-        const t1Emp = isEvenWeek ? empA : empB;
-        const t3Emp = isEvenWeek ? empB : empA;
-
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-          slots[0].push({ employeeName: t1Emp.name, color: 'NORMAL' });
-          slots[2].push({ employeeName: t3Emp.name, color: 'NORMAL' });
-        } else if (dayOfWeek === 5) {
-          const isGreenT1 = fridayOffMap[day] && fridayOffMap[day].has(t1Emp.name);
-          const isGreenT3 = fridayOffMap[day] && fridayOffMap[day].has(t3Emp.name);
-          if (isGreenT1) {
-            slots[1].push({ employeeName: t1Emp.name, color: 'GREEN' });
-          } else {
-            slots[0].push({ employeeName: t1Emp.name, color: 'NORMAL' });
-          }
-          if (isGreenT3) {
-            slots[1].push({ employeeName: t3Emp.name, color: 'GREEN' });
-          } else {
-            slots[2].push({ employeeName: t3Emp.name, color: 'NORMAL' });
-          }
-        } else if (dayOfWeek === 6) {
-          slots[0].push({ employeeName: t3Emp.name, color: 'RED' });
-        } else if (dayOfWeek === 0) {
-          slots[0].push({ employeeName: t1Emp.name, color: 'RED' });
-        }
-
-      } else if (numEmps === 3) {
-        if (explicitNightEmp) {
-          const rotEmps = empsList.filter(e => e !== explicitNightEmp);
-          const rotEmp1 = rotEmps[0] || empsList[0];
-          const rotEmp2 = rotEmps[1] || empsList[1];
-
-          if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-            if (mod4 === 0 || mod4 === 2) {
-              slots[0].push({ employeeName: rotEmp2.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: explicitNightEmp.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: rotEmp1.name, color: 'NORMAL' });
-            } else {
-              slots[0].push({ employeeName: rotEmp1.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: explicitNightEmp.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: rotEmp2.name, color: 'NORMAL' });
-            }
-          } else if (dayOfWeek === 5) {
-            const hasGreen = fridayOffMap[day] && fridayOffMap[day].size > 0;
-            if (hasGreen) {
-              const greenEmpName = Array.from(fridayOffMap[day])[0];
-              const workingEmps = empsList.filter(e => e.name !== greenEmpName);
-              if (workingEmps[0]) slots[0].push({ employeeName: workingEmps[0].name, color: 'NORMAL' });
-              slots[1].push({ employeeName: greenEmpName, color: 'GREEN' });
-              if (workingEmps[1]) slots[2].push({ employeeName: workingEmps[1].name, color: 'NORMAL' });
-            } else {
-              slots[0].push({ employeeName: explicitNightEmp.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: rotEmp1.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: rotEmp2.name, color: 'NORMAL' });
-            }
-          } else if (dayOfWeek === 6) {
-            if (mod4 === 0) {
-              slots[0].push({ employeeName: rotEmp1.name, color: 'RED' });
-              slots[2].push({ employeeName: rotEmp2.name, color: 'RED' });
-            } else if (mod4 === 1) {
-              slots[0].push({ employeeName: explicitNightEmp.name, color: 'RED' });
-              slots[2].push({ employeeName: rotEmp1.name, color: 'RED' });
-            } else if (mod4 === 2) {
-              slots[2].push({ employeeName: rotEmp2.name, color: 'RED' });
-              slots[2].push({ employeeName: explicitNightEmp.name, color: 'RED' });
-            } else {
-              slots[2].push({ employeeName: rotEmp1.name, color: 'RED' });
-              slots[0].push({ employeeName: rotEmp2.name, color: 'RED' });
-            }
-          } else if (dayOfWeek === 0) {
-            if (mod4 === 0 || mod4 === 3) {
-              slots[0].push({ employeeName: explicitNightEmp.name, color: 'RED' });
-            } else if (mod4 === 1) {
-              slots[0].push({ employeeName: rotEmp2.name, color: 'RED' });
-            } else {
-              slots[0].push({ employeeName: rotEmp1.name, color: 'RED' });
-            }
-          }
-        } else {
-          const satOffEmp = empsList[mod3];
-          const satWork1 = empsList[(mod3 + 1) % 3];
-          const satWork2 = empsList[(mod3 + 2) % 3];
-
-          if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-            slots[0].push({ employeeName: satOffEmp.name, color: 'NORMAL' });
-            slots[2].push({ employeeName: satWork1.name, color: 'NORMAL' });
-            slots[2].push({ employeeName: satWork2.name, color: 'NORMAL' });
-          } else if (dayOfWeek === 5) {
-            const hasGreen = fridayOffMap[day] && fridayOffMap[day].has(satOffEmp.name);
-            if (hasGreen) {
-              slots[0].push({ employeeName: satWork1.name, color: 'NORMAL' });
-              slots[1].push({ employeeName: satOffEmp.name, color: 'GREEN' });
-              slots[2].push({ employeeName: satWork2.name, color: 'NORMAL' });
-            } else {
-              slots[0].push({ employeeName: satOffEmp.name, color: 'NORMAL' });
-              slots[0].push({ employeeName: satWork1.name, color: 'NORMAL' });
-              slots[2].push({ employeeName: satWork2.name, color: 'NORMAL' });
-            }
-          } else if (dayOfWeek === 6) {
-            slots[0].push({ employeeName: satWork1.name, color: 'RED' });
-            slots[2].push({ employeeName: satWork2.name, color: 'RED' });
-          } else if (dayOfWeek === 0) {
-            slots[0].push({ employeeName: satOffEmp.name, color: 'RED' });
-          }
-        }
-
-      } else if (numEmps === 4) {
-        // ==========================================
-        // --- CASO 4 FUNCIONÁRIOS (METODOLOGIA OFICIAL L2 - NOVEMBRO/2026 E PRÓXIMOS MESES) ---
-        // Duplas fixas:
-        // - Dupla A: LIVIA / NATÁLIA
-        // - Dupla B: MATHEUS / SALETE
-        // Semanas pares (mod4 === 0, 2): Seg-Qui T1 = LIVIA / NATÁLIA | T3 = MATHEUS / SALETE
-        // Semanas ímpares (mod4 === 1, 3): Seg-Qui T1 = MATHEUS / SALETE | T3 = LIVIA / NATÁLIA
-        // Sexta-feira: quem está de Folga Verde (GREEN no 2º Turno) está sempre no grupo da manhã (T1),
-        //              FOLGA no Sábado e TRABALHA no Domingo!
-        // ==========================================
-        let t1Group, t3Group;
-        if (mod4 === 0 || mod4 === 2) {
-          t1Group = [novataF, expNatalia]; // LIVIA / NATÁLIA
-          t3Group = [novatoM, expSalete];  // MATHEUS / SALETE
-        } else {
-          t1Group = [novatoM, expSalete];  // MATHEUS / SALETE
-          t3Group = [novataF, expNatalia]; // LIVIA / NATÁLIA
-        }
-
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-          t1Group.forEach(e => slots[0].push({ employeeName: e.name, color: 'NORMAL' }));
-          t3Group.forEach(e => slots[2].push({ employeeName: e.name, color: 'NORMAL' }));
-
-        } else if (dayOfWeek === 5) {
-          t1Group.forEach(e => {
-            const isGreen = fridayOffMap[day] && fridayOffMap[day].has(e.name);
-            if (isGreen) {
-              slots[1].push({ employeeName: e.name, color: 'GREEN' });
-            } else {
-              slots[0].push({ employeeName: e.name, color: 'NORMAL' });
-            }
-          });
-          t3Group.forEach(e => {
-            const isGreen = fridayOffMap[day] && fridayOffMap[day].has(e.name);
-            if (isGreen) {
-              slots[1].push({ employeeName: e.name, color: 'GREEN' });
-            } else {
-              slots[2].push({ employeeName: e.name, color: 'NORMAL' });
-            }
-          });
-
-        } else if (dayOfWeek === 6) {
-          // Sábado: trabalha a dupla que estava no 3º Turno na semana (invertendo T1/T3 a cada 2 semanas)
-          let satT1, satT3;
-          if (mod4 === 0) {
-            satT1 = novatoM;    // MATHEUS
-            satT3 = expSalete;  // SALETE
-          } else if (mod4 === 1) {
-            satT1 = novataF;    // LIVIA
-            satT3 = expNatalia; // NATÁLIA
-          } else if (mod4 === 2) {
-            satT1 = expSalete;  // SALETE
-            satT3 = novatoM;    // MATHEUS
-          } else {
-            satT1 = expNatalia; // NATÁLIA
-            satT3 = novataF;    // LIVIA
-          }
-          slots[0].push({ employeeName: satT1.name, color: 'RED' });
-          slots[2].push({ employeeName: satT3.name, color: 'RED' });
-
-        } else if (dayOfWeek === 0) {
-          // Domingo: trabalha a dupla que folgou no sábado (invertendo T1/T3 a cada 2 semanas)
-          let sunT1, sunT3;
-          if (mod4 === 0) {
-            sunT1 = novataF;    // LIVIA
-            sunT3 = expNatalia; // NATÁLIA
-          } else if (mod4 === 1) {
-            sunT1 = novatoM;    // MATHEUS
-            sunT3 = expSalete;  // SALETE
-          } else if (mod4 === 2) {
-            sunT1 = expNatalia; // NATÁLIA
-            sunT3 = novataF;    // LIVIA
-          } else {
-            sunT1 = expSalete;  // SALETE
-            sunT3 = novatoM;    // MATHEUS
-          }
-          slots[0].push({ employeeName: sunT1.name, color: 'RED' });
-          slots[2].push({ employeeName: sunT3.name, color: 'RED' });
-        }
-
-      } else if (numEmps === 5) {
-        const baseShiftMap = [0, 0, 1, 2, 2];
-        if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-          empsList.forEach((emp, empIdx) => {
-            let sIdx = baseShiftMap[(empIdx + globalWeekIdx) % 5];
-            const isGreen = (dayOfWeek === 5 && fridayOffMap[day] && fridayOffMap[day].has(emp.name));
-            slots[sIdx].push({ employeeName: emp.name, color: isGreen ? 'GREEN' : 'NORMAL' });
-          });
-        } else if (dayOfWeek === 6) {
-          const w0 = empsList[(0 + globalWeekIdx * 2) % 5];
-          const w1 = empsList[(1 + globalWeekIdx * 2) % 5];
-          const w2 = empsList[(2 + globalWeekIdx * 2) % 5];
-          slots[0].push({ employeeName: w0.name, color: 'RED' });
-          slots[1].push({ employeeName: w1.name, color: 'RED' });
-          slots[2].push({ employeeName: w2.name, color: 'RED' });
-        } else if (dayOfWeek === 0) {
-          const w3 = empsList[(3 + globalWeekIdx * 2) % 5];
-          const w4 = empsList[(4 + globalWeekIdx * 2) % 5];
-          slots[0].push({ employeeName: w3.name, color: 'RED' });
-          slots[2].push({ employeeName: w4.name, color: 'RED' });
-        }
-
-      } else {
-        const half = Math.ceil(numEmps / 2);
+      // Base 5x2 provisória da Etapa 1: 5 dias úteis (Seg-Sex) divididos entre 1º e 3º turno, 2 folgas semanais (Sáb-Dom)
+      if (dayOfWeek >= 1 && dayOfWeek <= 5) {
+        const half = Math.ceil(empsList.length / 2);
         const groupA = empsList.slice(0, half);
         const groupB = empsList.slice(half);
+        const t1Group = isEvenWeek ? groupA : groupB;
+        const t3Group = isEvenWeek ? groupB : groupA;
 
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-          const t1Group = isEvenWeek ? groupA : groupB;
-          const t3Group = isEvenWeek ? groupB : groupA;
-          t1Group.forEach(e => slots[0].push({ employeeName: e.name, color: 'NORMAL' }));
-          t3Group.forEach(e => slots[2].push({ employeeName: e.name, color: 'NORMAL' }));
-        } else if (dayOfWeek === 5) {
-          const t1Group = isEvenWeek ? groupB : groupA;
-          const t3Group = isEvenWeek ? groupA : groupB;
-          t1Group.forEach(e => {
-            const isGreen = fridayOffMap[day] && fridayOffMap[day].has(e.name);
-            slots[0].push({ employeeName: e.name, color: isGreen ? 'GREEN' : 'NORMAL' });
-          });
-          t3Group.forEach(e => {
-            const isGreen = fridayOffMap[day] && fridayOffMap[day].has(e.name);
-            slots[2].push({ employeeName: e.name, color: isGreen ? 'GREEN' : 'NORMAL' });
-          });
-        } else if (dayOfWeek === 6) {
-          const satGroup = isEvenWeek ? groupA : groupB;
-          const satT1Count = Math.ceil(satGroup.length / 2);
-          satGroup.forEach((e, idx) => {
-            const sIdx = (idx < satT1Count) ? 0 : 2;
-            slots[sIdx].push({ employeeName: e.name, color: 'RED' });
-          });
-        } else if (dayOfWeek === 0) {
-          const sunGroup = isEvenWeek ? groupB : groupA;
-          const sunT1Count = Math.floor(sunGroup.length / 2);
-          sunGroup.forEach((e, idx) => {
-            const sIdx = (idx < sunT1Count) ? 0 : 2;
-            slots[sIdx].push({ employeeName: e.name, color: 'RED' });
-          });
-        }
+        t1Group.forEach(e => slots[0].push({ employeeName: e.name, color: 'NORMAL' }));
+        t3Group.forEach(e => slots[2].push({ employeeName: e.name, color: 'NORMAL' }));
       }
 
-      // Adicionar Plantonistas apenas se tiverem dias explicitamente configurados
+      // Plantonistas entram apenas quando possuírem dias explicitamente marcados no cadastro (sem inclusão automática)
       plantonistas.forEach(p => {
         const pName = (p.name || '').trim().toUpperCase();
         const pDays = Array.isArray(p.onCallDays) ? p.onCallDays : (Array.isArray(p.plantaoDays) ? p.plantaoDays : []);
@@ -2208,27 +1813,15 @@ class PharmacyScheduler {
         }
       });
 
-      this.enforceShiftPreferences(slots, dayOfWeek, day, fridayOffMap, empsList);
+      this.enforceShiftPreferences(slots, dayOfWeek, empsList);
 
-      // Aplicação Automática de Férias no Dia (2º Turno em Vermelho e redistribuição de cobertura)
+      // Aplicação automática de férias no dia (2º Turno em vermelho riscado)
       const vacEmpsToday = activeEmployees.filter(e => this.store.isEmployeeOnVacationOnDate && this.store.isEmployeeOnVacationOnDate(e, dayKey));
       if (vacEmpsToday.length > 0) {
         const vacNames = new Set(vacEmpsToday.map(e => (e.name || '').trim().toUpperCase()));
         slots[0] = slots[0].filter(w => !vacNames.has((w.employeeName || '').trim().toUpperCase()));
         slots[1] = slots[1].filter(w => !vacNames.has((w.employeeName || '').trim().toUpperCase()));
         slots[2] = slots[2].filter(w => !vacNames.has((w.employeeName || '').trim().toUpperCase()));
-
-        // Se o 1º ou 3º turno ficou vazio por causa das férias, realoca um colaborador disponível do outro turno
-        const availableWorking = empsList.filter(e => !vacNames.has((e.name || '').trim().toUpperCase()));
-        if (dayOfWeek >= 1 && dayOfWeek <= 5 && availableWorking.length >= 2) {
-          if (slots[0].length === 0 && slots[2].length >= 2) {
-            slots[0].push(slots[2].shift());
-          } else if (slots[2].length === 0 && slots[0].length >= 2) {
-            slots[2].push(slots[0].pop());
-          }
-        } else if ((dayOfWeek === 0 || dayOfWeek === 6) && slots[0].length === 0 && slots[2].length === 0 && availableWorking.length > 0) {
-          slots[0].push({ employeeName: availableWorking[0].name, color: 'RED' });
-        }
 
         vacEmpsToday.forEach(ve => {
           slots[1].push({ employeeName: ve.name, color: 'RED', isVacation: true });
@@ -2246,20 +1839,21 @@ class PharmacyScheduler {
       yearMonth: yearMonthKey,
       year: year,
       month: month,
+      storeId: this.storeId,
+      regime: this.regime,
       selectedEmployeeIds: selectedEmployeeIds,
       generatedAt: new Date().toISOString(),
       days: daysSchedule
     };
   }
 
-  enforceShiftPreferences(slots, dayOfWeek, day, fridayOffMap, empsList) {
+  enforceShiftPreferences(slots, dayOfWeek, empsList) {
     if (!empsList || empsList.length === 0) return;
 
     empsList.forEach(emp => {
       if (!emp || !emp.prefShift || emp.prefShift === 'NONE' || emp.prefShift === 'PLANTONISTA') return;
 
       const empName = (emp.name || '').trim().toUpperCase();
-
       let currentSlotIdx = -1;
       let workerObj = null;
 
@@ -2275,14 +1869,9 @@ class PharmacyScheduler {
       if (currentSlotIdx === -1) return;
 
       let targetSlotIdx = -1;
-
       if (emp.prefShift === 'NIGHT_WEEKDAY') {
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-          targetSlotIdx = 2;
-        } else if (dayOfWeek === 5) {
-          const isGreen = (workerObj.color === 'GREEN' || (fridayOffMap[day] && fridayOffMap[day].has(empName)));
-          targetSlotIdx = isGreen ? 1 : 0;
-        }
+        if (dayOfWeek >= 1 && dayOfWeek <= 4) targetSlotIdx = 2;
+        else if (dayOfWeek === 5) targetSlotIdx = 0;
       } else if (emp.prefShift === 'SHIFT_1') {
         targetSlotIdx = 0;
       } else if (emp.prefShift === 'SHIFT_2') {
@@ -3978,7 +3567,7 @@ class CalendarManager {
     if (!dateKey) return;
 
     const yearMonthKey = this.getYearMonthKey();
-    let schedule = this.store.getMonthSchedule(yearMonthKey) || this.scheduler.generateMonthSchedule(this.currentYear, this.currentMonth);
+    let schedule = this.store.getMonthSchedule(yearMonthKey) || this.getEmptyMonthSchedule(this.currentYear, this.currentMonth);
     if (!schedule.days) schedule.days = {};
 
     const newSlots = [];
@@ -4877,6 +4466,10 @@ class CalendarManager {
 
   openMonthTeamModal() {
     const yearMonthKey = this.getYearMonthKey();
+    if (this.scheduler?.isProtectedHistoricalMonth && this.scheduler.isProtectedHistoricalMonth(yearMonthKey)) {
+      window.app?.showToast('Meses anteriores a Dezembro/2026 são histórico preservado e não podem ser regenerados.', 'info');
+      return;
+    }
     const monthTitle = `${MONTH_NAMES[this.currentMonth - 1]} / ${this.currentYear}`;
     
     const titleEl = document.getElementById('month-team-modal-title');
