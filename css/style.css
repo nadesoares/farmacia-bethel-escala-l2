@@ -2787,3 +2787,9 @@ body.is-admin .calendar-day-cell.has-copied-active .day-cell-actions {
     font-size: 0.72rem;
   }
 }
+
+.schedule-warning-item.warn-item-preview {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+}

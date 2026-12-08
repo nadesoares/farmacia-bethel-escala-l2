@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=13.0">
+  <link rel="stylesheet" href="css/style.css?v=13.1">
   <link rel="stylesheet" href="css/print.css?v=10.0" media="print">
 </head>
 <body>
@@ -635,7 +635,7 @@
           <!-- OPÇÕES ESPECÍFICAS DE PLANTONISTA -->
           <div id="plantonista-options-container" class="form-group hidden" style="background: #f1f5f9; padding: 0.75rem; border-radius: var(--radius-xs); border: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 0.5rem;">
             <label style="font-size: 0.8rem; font-weight: 700; color: #0f172a;">
-              Dias de plantão lançados (somente dias marcados entram automaticamente):
+              Regra automática L2: qualquer colaborador nesta função entra automaticamente no Intermediário (07h–11h / 16h–20h) de Sexta a Domingo quando houver menos de 3 fixos trabalhando.
             </label>
             <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
               <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.82rem; cursor: pointer; color: #0f172a; font-weight: 600;">
@@ -1751,16 +1751,20 @@ window.store = store;
 /**
  * SCHEDULER.JS - Motor Oficial da Loja 2 (L2): Regime Exclusivo 5x2 (a partir de 2026-12)
  * Inclui:
- * - L2ScheduleRules: horários, intervalos, distribuição por efetivo e cálculo em minutos
+ * - L2ScheduleRules: horários, intervalos, distribuição por efetivo, reconciliação automática
+ *   do plantonista por função (Sex-Dom com <3 fixos) e cálculo exato em minutos
  * - PharmacyScheduler: geração 5x2 com duplas novato+experiente, rodízio semanal contínuo,
- *   titulares + cobertura, folgas Ter-Sex, feriados, aniversários, férias e plantões de Carlos
- * - L2ScheduleValidator: avisos informativos A (Domingos Consecutivos), B (<2 Folgas) e C (>40h)
+ *   titulares + cobertura, preferências seguras (sem esvaziar abertura/fechamento),
+ *   folgas Ter-Sex, feriados, aniversários e férias
+ * - L2ScheduleValidator: avisos informativos A (Domingos Consecutivos), B (<2 Folgas explícitas /
+ *   dia sem atribuição / semana incompleta), C (>40h) e Cobertura/Reforço
  */
 const L2ScheduleRules = {
   STORE_ID: 'loja2',
   REGIME: '5x2',
   EFFECTIVE_FROM: '2026-12',
   WEEKLY_LIMIT_MINUTES: 40 * 60, // 2400 minutos (40h00 exatas não disparam aviso; 40h01 dispara)
+  WEEKDAY_NAMES: ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'],
 
   normalizeName(name) {
     return String(name || '')
@@ -1792,9 +1796,19 @@ const L2ScheduleRules = {
     return n.includes('NATALIA') || n.includes('SALETE');
   },
 
+  // Identifica qualquer colaborador cadastrado na função de Plantonista (independente do nome)
   isPlantonista(emp) {
     if (!emp) return false;
-    return emp.prefShift === 'PLANTONISTA' || this.normalizeName(emp.role || '') === 'PLANTONISTA';
+    if (emp.prefShift === 'PLANTONISTA') return true;
+    const roleNorm = this.normalizeName(emp.role || '');
+    return roleNorm.includes('PLANTONISTA');
+  },
+
+  isPlantonistaByName(employeeName, employeesList) {
+    const norm = this.normalizeName(employeeName);
+    if (!norm || !Array.isArray(employeesList)) return false;
+    const found = employeesList.find(e => e && this.normalizeName(e.name) === norm);
+    return Boolean(found && this.isPlantonista(found));
   },
 
   isWorkerDayOff(w) {
@@ -1955,6 +1969,23 @@ const L2ScheduleRules = {
     };
   },
 
+  buildAutoPlantonistaWorker(plantonista, dayOfWeek) {
+    const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
+    const spec = this.getDefaultShiftSpec(1, 0, 1, false);
+    return {
+      employeeName: (plantonista.name || '').trim().toUpperCase(),
+      color: isWeekend ? 'RED' : 'NORMAL',
+      isPlantonista: true,
+      autoPlantonista: true,
+      shiftType: 'INTERMEDIARIO',
+      periods: spec.periods.map(p => ({ start: p.start, end: p.end })),
+      breakStart: spec.breakStart,
+      breakEnd: spec.breakEnd,
+      breakLabel: spec.breakLabel,
+      coversDinnerBreak: true
+    };
+  },
+
   computeWorkerNetMinutes(worker, turnIndex = 0) {
     if (!this.isWorkerWorking(worker)) return 0;
 
@@ -1968,8 +1999,6 @@ const L2ScheduleRules = {
         }
       }
       if (grossMinutes > 0) {
-        // Quando há apenas 1 período contínuo (ex.: 07:00-16:00 ou 13:00-22:00), desconta o intervalo (almoço/janta) se dentro do período.
-        // Quando há 2 períodos (ex.: Intermediário 07:00-11:00 e 16:00-20:00), o intervalo 11:00-16:00 já está fora dos períodos.
         if (worker.periods.length === 1 && worker.breakStart && worker.breakEnd) {
           const pStart = this.parseTimeToMinutes(worker.periods[0].start);
           const pEnd = this.parseTimeToMinutes(worker.periods[0].end);
@@ -1987,7 +2016,6 @@ const L2ScheduleRules = {
       }
     }
 
-    // Compatibilidade com registros antigos sem períodos explícitos: 8h líquidas (480 min)
     return 480;
   },
 
@@ -2038,9 +2066,12 @@ const L2ScheduleRules = {
           return;
         }
         if (w.customTime || w.isPartialPlantao) {
-          // Mantém o horário/intervalo personalizado lançado manualmente (ou plantão parcial de Carlos)
           if (Array.isArray(w.periods) && w.periods.length > 0) {
-            if (w.breakStart && w.breakEnd) {
+            if (w.periods.length === 2) {
+              w.breakStart = w.periods[0].end;
+              w.breakEnd = w.periods[1].start;
+              w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
+            } else if (w.breakStart && w.breakEnd) {
               w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
             } else {
               w.breakLabel = w.isPartialPlantao ? 'Plantão parcial' : 'Sem intervalo';
@@ -2051,7 +2082,7 @@ const L2ScheduleRules = {
 
         const spec = this.getDefaultShiftSpec(t, workPos, totalWorking, hasIntermediario);
         w.shiftType = spec.shiftType;
-        w.periods = spec.periods;
+        w.periods = spec.periods.map(p => ({ start: p.start, end: p.end }));
         w.breakStart = spec.breakStart;
         w.breakEnd = spec.breakEnd;
         w.breakLabel = spec.breakLabel;
@@ -2075,6 +2106,258 @@ const L2ScheduleRules = {
       const e = this.parseTimeToMinutes(p?.end);
       return s !== null && e !== null && s <= reqStart && e >= reqEnd;
     });
+  },
+
+  cloneSlotsArray(rawSlots) {
+    const out = [[], [], []];
+    if (!Array.isArray(rawSlots)) return out;
+    for (let i = 0; i < 3; i++) {
+      const s = rawSlots[i];
+      if (!s) continue;
+      const arr = Array.isArray(s) ? s : (Array.isArray(s.workers) ? s.workers : []);
+      const seen = new Set();
+      arr.forEach(item => {
+        if (!item || !item.employeeName || !String(item.employeeName).trim()) return;
+        const norm = this.normalizeName(item.employeeName);
+        if (seen.has(norm)) return;
+        seen.add(norm);
+        out[i].push(JSON.parse(JSON.stringify(item)));
+      });
+    }
+    return out;
+  },
+
+  /**
+   * Reconciliação unificada (usada na geração, na prévia do modal, no salvamento e no arrastar/soltar):
+   * - Em Sexta, Sábado e Domingo:
+   *   - Conta quantos FIXOS estão efetivamente trabalhando na data (antes de incluir plantonista).
+   *   - >= 3 fixos: não inclui plantonista automaticamente; retira inclusão automática se existir.
+   *   - < 3 fixos: inclui automaticamente um plantonista disponível (por função, independente do nome)
+   *     exclusivamente no Intermediário (07h-11h / 16h-20h), respeitando retirada/edição manual por data.
+   * - Em Segunda a Quinta: nunca inclui plantonista automaticamente (mesmo com < 3 fixos).
+   * - Não muta rawDayObj (retorna cópia limpa).
+   */
+  reconcileDayObj(rawDayObj, dateKey, employeesList, store, options = {}) {
+    const dateObj = this.parseIsoDate(dateKey);
+    const dayOfWeek = dateObj.getDay();
+    const dayNumber = dateObj.getDate();
+    const isFriSatSun = (dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0);
+
+    const employees = Array.isArray(employeesList) ? employeesList : (store?.getEmployees ? store.getEmployees() : []);
+    const activePlantonistas = employees.filter(e => e && e.status !== 'INACTIVE' && this.isPlantonista(e));
+
+    const slots = this.cloneSlotsArray(rawDayObj?.slots);
+    const prevSlots = options.previousDayObj ? this.cloneSlotsArray(options.previousDayObj.slots) : null;
+    const actions = [];
+
+    // Conjunto de plantonistas retirados manualmente NESTA DATA ESPECÍFICA
+    const baseRemoved = Array.isArray(rawDayObj?.manualPlantonistaRemoved)
+      ? rawDayObj.manualPlantonistaRemoved
+      : (Array.isArray(options.previousDayObj?.manualPlantonistaRemoved) ? options.previousDayObj.manualPlantonistaRemoved : []);
+    const removedSet = new Set(baseRemoved.map(n => this.normalizeName(n)).filter(Boolean));
+    let manualRemovedAll = Boolean(
+      rawDayObj?.manualPlantonistaRemovedAll !== undefined
+        ? rawDayObj.manualPlantonistaRemovedAll
+        : options.previousDayObj?.manualPlantonistaRemovedAll
+    );
+
+    // 1. Evita duplicação do mesmo plantonista em múltiplos turnos na mesma data
+    const seenWorkingPlantonistas = new Set();
+    for (let t = 0; t < 3; t++) {
+      slots[t] = slots[t].filter(w => {
+        if (!this.isWorkerWorking(w)) return true;
+        const isP = Boolean(w.isPlantonista || this.isPlantonistaByName(w.employeeName, employees));
+        if (!isP) return true;
+        w.isPlantonista = true;
+        const norm = this.normalizeName(w.employeeName);
+        if (seenWorkingPlantonistas.has(norm)) return false;
+        seenWorkingPlantonistas.add(norm);
+        return true;
+      });
+    }
+
+    // 2. Conta quantos FIXOS (não-plantonistas) estão efetivamente trabalhando nesta data
+    const workingFixedNames = new Set();
+    for (let t = 0; t < 3; t++) {
+      slots[t].forEach(w => {
+        if (!this.isWorkerWorking(w)) return;
+        const isP = Boolean(w.isPlantonista || this.isPlantonistaByName(w.employeeName, employees));
+        if (!isP) {
+          workingFixedNames.add(this.normalizeName(w.employeeName));
+        }
+      });
+    }
+    const workingFixedCount = workingFixedNames.size;
+
+    // 3. Detecta inclusão/edição/retirada manual de plantonista nesta data
+    if (seenWorkingPlantonistas.size > 0) {
+      // Se o admin colocou de volta um plantonista nesta data, limpa o bloqueio manual dele
+      seenWorkingPlantonistas.forEach(pNorm => removedSet.delete(pNorm));
+      manualRemovedAll = false;
+    }
+
+    if (options.isManualEdit && prevSlots) {
+      const prevWorkingPlantonistas = new Set();
+      const prevAutoPlantonistas = new Set();
+      for (let t = 0; t < 3; t++) {
+        prevSlots[t].forEach(w => {
+          if (!this.isWorkerWorking(w)) return;
+          const isP = Boolean(w.isPlantonista || this.isPlantonistaByName(w.employeeName, employees));
+          if (isP) {
+            const norm = this.normalizeName(w.employeeName);
+            prevWorkingPlantonistas.add(norm);
+            if (w.autoPlantonista) prevAutoPlantonistas.add(norm);
+          }
+        });
+      }
+
+      // Se existia plantonista trabalhando antes e agora o admin removeu com < 3 fixos -> retirada manual expressa NESTA DATA!
+      if (isFriSatSun && workingFixedCount < 3) {
+        prevWorkingPlantonistas.forEach(pNorm => {
+          if (!seenWorkingPlantonistas.has(pNorm)) {
+            removedSet.add(pNorm);
+          }
+        });
+        if (prevWorkingPlantonistas.size > 0 && seenWorkingPlantonistas.size === 0) {
+          manualRemovedAll = true;
+        }
+      }
+
+      // Se o admin editou horário ou moveu o plantonista de turno no modal -> vira ajuste manual nesta data!
+      for (let t = 0; t < 3; t++) {
+        slots[t].forEach(w => {
+          if (!this.isWorkerWorking(w)) return;
+          const isP = Boolean(w.isPlantonista || this.isPlantonistaByName(w.employeeName, employees));
+          if (!isP) return;
+          const norm = this.normalizeName(w.employeeName);
+          if (w.customTime || t !== 1 || !prevAutoPlantonistas.has(norm)) {
+            w.manualPlantonista = true;
+            delete w.autoPlantonista;
+          }
+        });
+      }
+    }
+
+    if (Array.isArray(options.forceManualRemovedNames)) {
+      options.forceManualRemovedNames.forEach(n => {
+        const norm = this.normalizeName(n);
+        if (norm) removedSet.add(norm);
+      });
+      if (options.forceManualRemovedNames.length > 0 && seenWorkingPlantonistas.size === 0) {
+        manualRemovedAll = true;
+      }
+    }
+
+    // 4. Plantonistas disponíveis nesta data (ativos, sem férias na data e não marcados como folga/férias no dia)
+    const isOnVacOrOffInDay = (emp) => {
+      if (store?.isEmployeeOnVacationOnDate && store.isEmployeeOnVacationOnDate(emp, dateKey)) return true;
+      const eNorm = this.normalizeName(emp.name);
+      for (let t = 0; t < 3; t++) {
+        if (slots[t].some(w => this.normalizeName(w.employeeName) === eNorm && (this.isWorkerVacation(w) || this.isWorkerDayOff(w)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const availablePlantonistas = activePlantonistas.filter(p => !isOnVacOrOffInDay(p));
+
+    // 4b. Com exatamente 2 fixos trabalhando, garante que 1 abra (Slot 0) e 1 feche (Slot 2)
+    //     (evitando deixar Abertura ou Fechamento vazios caso um dos 2 fixos estivesse no Intermediário)
+    if (workingFixedCount === 2) {
+      const countFixedIn = (t) => slots[t].filter(w =>
+        this.isWorkerWorking(w) &&
+        !w.isPlantonista &&
+        !this.isPlantonistaByName(w.employeeName, employees)
+      ).length;
+
+      const moveOneFixed = (fromT, toT) => {
+        const idx = slots[fromT].findIndex(w =>
+          this.isWorkerWorking(w) &&
+          !w.isPlantonista &&
+          !this.isPlantonistaByName(w.employeeName, employees)
+        );
+        if (idx !== -1) {
+          const [moved] = slots[fromT].splice(idx, 1);
+          if (!moved.customTime) delete moved.periods;
+          slots[toT].push(moved);
+          return true;
+        }
+        return false;
+      };
+
+      if (countFixedIn(0) === 0) {
+        if (countFixedIn(1) > 0) moveOneFixed(1, 0);
+        else if (countFixedIn(2) > 1) moveOneFixed(2, 0);
+      }
+      if (countFixedIn(2) === 0) {
+        if (countFixedIn(1) > 0) moveOneFixed(1, 2);
+        else if (countFixedIn(0) > 1) moveOneFixed(0, 2);
+      }
+    }
+
+    // 5. Aplica regra automática de Sexta a Domingo (vs Segunda a Quinta)
+    if (!isFriSatSun) {
+      // Segunda a Quinta: NUNCA inclui plantonista automaticamente (remove qualquer autoPlantonista antigo)
+      for (let t = 0; t < 3; t++) {
+        slots[t] = slots[t].filter(w => {
+          if (w.autoPlantonista && !w.manualPlantonista) {
+            actions.push({ type: 'AUTO_REMOVE', employeeName: w.employeeName, dateKey, reason: 'MON_THU' });
+            return false;
+          }
+          return true;
+        });
+      }
+    } else if (workingFixedCount >= 3) {
+      // Sex-Dom com 3 ou mais fixos trabalhando: retira inclusão automática (preservando eventual ajuste manual)
+      for (let t = 0; t < 3; t++) {
+        slots[t] = slots[t].filter(w => {
+          if (w.autoPlantonista && !w.manualPlantonista) {
+            actions.push({ type: 'AUTO_REMOVE', employeeName: w.employeeName, dateKey, reason: 'ENOUGH_FIXED' });
+            return false;
+          }
+          return true;
+        });
+      }
+    } else {
+      // Sex-Dom com menos de 3 fixos trabalhando (0, 1 ou 2)
+      const alreadyHasWorkingPlantonista = seenWorkingPlantonistas.size > 0;
+      if (!alreadyHasWorkingPlantonista && !manualRemovedAll) {
+        const chosen = availablePlantonistas.find(p => !removedSet.has(this.normalizeName(p.name)));
+        if (chosen) {
+          const autoWorker = this.buildAutoPlantonistaWorker(chosen, dayOfWeek);
+          slots[1].push(autoWorker);
+          actions.push({
+            type: 'AUTO_ADD',
+            employeeName: autoWorker.employeeName,
+            dateKey,
+            workingFixedCount
+          });
+        }
+      }
+    }
+
+    // 6. Garante recálculo oficial de horários/intervalos (preservando customTime por data)
+    this.recalculateDayIntervals(slots);
+
+    const reconciledDayObj = {
+      dayNumber: rawDayObj?.dayNumber || dayNumber,
+      dayOfWeek: rawDayObj?.dayOfWeek !== undefined ? rawDayObj.dayOfWeek : dayOfWeek,
+      slots: slots.map(wList => ({ workers: wList }))
+    };
+
+    if (removedSet.size > 0) {
+      reconciledDayObj.manualPlantonistaRemoved = Array.from(removedSet);
+    }
+    if (manualRemovedAll) {
+      reconciledDayObj.manualPlantonistaRemovedAll = true;
+    }
+
+    return {
+      dayObj: reconciledDayObj,
+      actions,
+      workingFixedCount
+    };
   },
 
   parseBirthdayDayMonth(birthdayStr) {
@@ -2106,7 +2389,6 @@ const L2ScheduleRules = {
     if (typeof getBrazilianHolidays === 'function') {
       return getBrazilianHolidays(year);
     }
-    // Fallback autônomo (para execução fora do navegador / testes Node)
     const holidays = {};
     const fixed = [
       { day: 1, month: 1, name: 'Confraternização Universal (Ano Novo)' },
@@ -2122,7 +2404,6 @@ const L2ScheduleRules = {
     fixed.forEach(f => {
       holidays[`${year}-${String(f.month).padStart(2, '0')}-${String(f.day).padStart(2, '0')}`] = f.name;
     });
-    // Páscoa (Algoritmo Meeus/Jones/Butcher)
     const a = year % 19;
     const b = Math.floor(year / 100);
     const c = year % 100;
@@ -2156,7 +2437,6 @@ class PharmacyScheduler {
     this.storeId = L2ScheduleRules.STORE_ID;
     this.regime = L2ScheduleRules.REGIME;
     this.effectiveFromYearMonth = L2ScheduleRules.EFFECTIVE_FROM;
-    // Segunda-feira âncora (30/11/2026: semana que inaugura Dezembro/2026) garantindo sequência contínua na virada do mês e do ano
     this.epochMonday = new Date(2026, 10, 30);
   }
 
@@ -2180,17 +2460,12 @@ class PharmacyScheduler {
     const salete = findByNorm('SALETE');
 
     if (regularEmps.length === 4 && livia && matheus && natalia && salete) {
-      // Equipe fixa oficial L2:
-      // Dupla A (preferencial): Lívia (novata) + Natália (experiente)
-      // Dupla B (preferencial): Matheus (novato) + Salete (experiente)
       const pairA = [livia, natalia];
       const pairB = [matheus, salete];
-      // Ordem canônica dos 4 para rodízio de titulares/cobertura e folgas Ter-Sex
       const ordered4 = [livia, matheus, natalia, salete];
       return { isStandardFour: true, pairA, pairB, ordered: ordered4 };
     }
 
-    // Generalização para qualquer equipe: combina novato + experiente ao formar duplas
     const novatos = regularEmps.filter(e => L2ScheduleRules.isNoviceEmployee(e));
     const experientes = regularEmps.filter(e => !novatos.includes(e));
     const paired = [];
@@ -2216,7 +2491,6 @@ class PharmacyScheduler {
       return [[...pairA], [...pairB]];
     }
 
-    // Separa novatos e experientes para sempre combinar 1 novato + 1 experiente por dupla
     const novs = list.filter(e => L2ScheduleRules.isNoviceEmployee(e));
     const exps = list.filter(e => !novs.includes(e));
     const g1 = [];
@@ -2250,42 +2524,30 @@ class PharmacyScheduler {
     const weekDates = L2ScheduleRules.getWeekDates(mondayDate);
     const { pairA, pairB, ordered } = team;
 
-    // 1. Duplas de referência da semana (Segunda e FDS — preservadas mesmo se Segunda for feriado/ausência)
-    // Semana par: Seg Abertura = A, Seg Fechamento = B -> Sábado = B, Domingo = A
-    // Semana ímpar: Seg Abertura = B, Seg Fechamento = A -> Sábado = A, Domingo = B
-    // Domingos seguem SEMPRE A, B, A, B!
     const refOpeningPair = isEvenWeek ? pairA : pairB;
     const refClosingPair = isEvenWeek ? pairB : pairA;
     const satWorkPair = refClosingPair;
     const sunWorkPair = refOpeningPair;
 
-    // 2. Titulares (Terça a Sexta) e Cobertura — ciclo fechado de 4 semanas:
-    // Para cada pessoa: Abertura (0) -> Intermediário (1) -> Fechamento (2) -> Cobertura ('COV') -> Abertura (0)
-    // Ao voltar de Cobertura, o último turno de titular era Fechamento (2), avançando para Abertura (0).
     const tueFriRoleByName = {};
     const baseWeekdayOffByName = {};
     const weekendOffByName = {};
-    const empByName = {};
 
     ordered.forEach((emp, idx) => {
       const normName = L2ScheduleRules.normalizeName(emp.name);
-      empByName[normName] = emp;
       if (ordered.length === 4) {
-        const rolePos = (((idx + globalWeekIdx) % 4) + 4) % 4; // 0=Abertura, 1=Interm, 2=Fechamento, 3=Cobertura
+        const rolePos = (((idx + globalWeekIdx) % 4) + 4) % 4;
         tueFriRoleByName[normName] = rolePos === 3 ? 'COV' : rolePos;
-        // Folga de dia útil Terça(2) -> Quarta(3) -> Quinta(4) -> Sexta(5) -> Terça(2)
         baseWeekdayOffByName[normName] = 2 + ((((idx + globalWeekIdx) % 4) + 4) % 4);
       } else {
         tueFriRoleByName[normName] = idx % 3;
         baseWeekdayOffByName[normName] = 2 + ((((idx + globalWeekIdx) % 4) + 4) % 4);
       }
       const inPairA = pairA.some(p => L2ScheduleRules.normalizeName(p.name) === normName);
-      // Quem trabalha Domingo (sunWorkPair) folga Sábado (6); quem trabalha Sábado (satWorkPair) folga Domingo (0)
       const worksSunday = isEvenWeek ? inPairA : !inPairA;
       weekendOffByName[normName] = worksSunday ? 6 : 0;
     });
 
-    // Mapa final de folgas por colaborador nesta semana: { weekdayOffDow, weekendOffDow, transferredReason }
     const weekOffsByName = {};
     ordered.forEach(emp => {
       const normName = L2ScheduleRules.normalizeName(emp.name);
@@ -2297,12 +2559,9 @@ class PharmacyScheduler {
       };
     });
 
-    // Helper de férias na data
     const isOnVac = (emp, dateKey) => Boolean(this.store?.isEmployeeOnVacationOnDate && this.store.isEmployeeOnVacationOnDate(emp, dateKey));
 
-    // 3. Regra de ANIVERSÁRIO na semana (Seg-Dom):
-    // - Se já cair em uma das folgas da semana (weekdayOffDow ou weekendOffDow), mantém a escala.
-    // - Se cair em dia de trabalho, transfere a folga de dia útil para o aniversário e preserva a outra folga.
+    // Regra de ANIVERSÁRIO na semana (Seg-Dom)
     ordered.forEach(emp => {
       const normName = L2ScheduleRules.normalizeName(emp.name);
       const bDayMonth = L2ScheduleRules.parseBirthdayDayMonth(emp.birthday);
@@ -2314,20 +2573,13 @@ class PharmacyScheduler {
 
       const offs = weekOffsByName[normName];
       const bDow = bDateEntry.dayOfWeek;
-      if (bDow === offs.weekdayOffDow || bDow === offs.weekendOffDow) {
-        // Já cai em uma folga -> mantém a escala
-        return;
-      }
-      // Cai em dia de trabalho -> transfere a folga de dia útil para o dia do aniversário, preservando a outra folga (FDS)
+      if (bDow === offs.weekdayOffDow || bDow === offs.weekendOffDow) return;
       offs.weekdayOffDow = bDow;
       offs.movedByBirthday = true;
     });
 
-    // 4. Regra de FERIADO na Segunda-feira:
-    // - Se já houver alguém de folga na segunda (ex.: aniversário na segunda), mantém.
-    // - Se a segunda for feriado e ninguém estiver de folga na segunda, transfere para segunda a folga
-    //   de dia útil de 1 pessoa (rodiziando pela semana). Essa pessoa trabalha no dia de origem apenas nesta semana.
-    const monEntry = weekDates[0]; // Segunda-feira
+    // Regra de FERIADO na Segunda-feira
+    const monEntry = weekDates[0];
     const monHolidays = holidaysByYear[monEntry.year] || L2ScheduleRules.getHolidaysForYear(monEntry.year);
     holidaysByYear[monEntry.year] = monHolidays;
     const isMondayHoliday = Boolean(monHolidays[monEntry.dateKey]);
@@ -2386,9 +2638,8 @@ class PharmacyScheduler {
     if (dayOfWeek >= 2 && dayOfWeek <= 5) {
       const role = weekPlan.tueFriRoleByName[norm];
       if (role === 0 || role === 1 || role === 2) return role;
-      return 1; // Cobertura em folga: linha do meio (2º turno) para destaque limpo
+      return 1;
     }
-    // Sábado / Domingo: alterna slot 0 e slot 2 dentro da dupla que folga
     const offPair = (dayOfWeek === 6) ? weekPlan.sunWorkPair : weekPlan.satWorkPair;
     const idxInPair = offPair.findIndex(p => L2ScheduleRules.normalizeName(p.name) === norm);
     if (idxInPair === -1) return 0;
@@ -2397,66 +2648,22 @@ class PharmacyScheduler {
     return idxInPair === 0 ? firstTurn : secondTurn;
   }
 
-  buildPlantonistaWorker(plantonista, dayOfWeek) {
-    const dayStrMap = { 5: 'FRI', 6: 'SAT', 0: 'SUN' };
-    const dayCode = dayStrMap[dayOfWeek];
-    if (!dayCode) return null;
-
-    const pDays = Array.isArray(plantonista.onCallDays)
-      ? plantonista.onCallDays
-      : (Array.isArray(plantonista.plantaoDays) ? plantonista.plantaoDays : []);
-    if (!pDays.includes(dayCode)) return null;
-
-    // Suporte a horário por dia (onCallByDay) ou horário geral do plantonista (onCallStart/onCallEnd)
-    const perDayCfg = (plantonista.onCallByDay && plantonista.onCallByDay[dayCode]) || null;
-    const shiftVal = String((perDayCfg && perDayCfg.shift) || plantonista.onCallShift || plantonista.plantaoShift || '2');
-    const shiftIdx = (shiftVal === '3' ? 2 : (shiftVal === '1' ? 0 : 1));
-    const startTime = (perDayCfg && perDayCfg.start) || plantonista.onCallStart || '';
-    const endTime = (perDayCfg && perDayCfg.end) || plantonista.onCallEnd || '';
-    const breakStart = (perDayCfg && perDayCfg.breakStart) || plantonista.onCallBreakStart || null;
-    const breakEnd = (perDayCfg && perDayCfg.breakEnd) || plantonista.onCallBreakEnd || null;
-
-    const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
-    const worker = {
-      employeeName: (plantonista.name || '').trim().toUpperCase(),
-      color: isWeekend ? 'RED' : 'NORMAL',
-      isPlantonista: true,
-      shiftType: 'PLANTAO'
-    };
-
-    if (startTime && endTime) {
-      const sMin = L2ScheduleRules.parseTimeToMinutes(startTime);
-      const eMin = L2ScheduleRules.parseTimeToMinutes(endTime);
-      if (sMin !== null && eMin !== null && eMin > sMin) {
-        worker.periods = [{ start: startTime, end: endTime }];
-        worker.breakStart = breakStart;
-        worker.breakEnd = breakEnd;
-        worker.customTime = true;
-        const net = L2ScheduleRules.computeWorkerNetMinutes(worker, shiftIdx);
-        worker.isPartialPlantao = net < 480;
-        worker.breakLabel = worker.isPartialPlantao ? 'Plantão parcial' : 'Plantão integral';
-      }
-    }
-
-    return { shiftIdx, worker };
-  }
-
-  distributeWorkingEmployees(workingFixed, fullPlantonistas, dayOfWeek, weekPlan, team) {
+  distributeWorkingFixed(workingFixed, dayOfWeek, weekPlan, team) {
     const slots = [[], [], []];
     const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
     const workColor = isWeekend ? 'RED' : 'NORMAL';
-    const totalFullWorking = workingFixed.length + fullPlantonistas.length;
+    const count = workingFixed.length;
+    if (count === 0) return slots;
 
-    // Caso 1: Segunda-feira comum com 4 fixos trabalhando (0 plantonistas integrais)
-    if (dayOfWeek === 1 && workingFixed.length === 4 && fullPlantonistas.length === 0) {
+    // Caso 1: Segunda-feira comum com 4 fixos -> 2 Abertura / 0 Interm / 2 Fechamento
+    if (dayOfWeek === 1 && count === 4 && team.isStandardFour) {
       weekPlan.refOpeningPair.forEach(e => slots[0].push({ employeeName: e.name, color: 'NORMAL' }));
       weekPlan.refClosingPair.forEach(e => slots[2].push({ employeeName: e.name, color: 'NORMAL' }));
       return slots;
     }
 
-    // Caso 2: Terça a Sexta comum com 3 fixos trabalhando (0 plantonistas integrais)
-    // Os titulares trabalham em seus próprios turnos; quem for cobertura cobre o turno de quem folgar!
-    if (dayOfWeek >= 2 && dayOfWeek <= 5 && workingFixed.length === 3 && fullPlantonistas.length === 0 && team.isStandardFour) {
+    // Caso 2: Terça a Sexta comum com 3 fixos -> 1 Abertura / 1 Intermediário / 1 Fechamento
+    if (dayOfWeek >= 2 && dayOfWeek <= 5 && count === 3 && team.isStandardFour) {
       let coverageEmp = null;
       const occupied = new Set();
 
@@ -2479,40 +2686,29 @@ class PharmacyScheduler {
       return slots;
     }
 
-    // Caso 3: Sábado ou Domingo com 2 fixos trabalhando (0 plantonistas integrais) -> 1 Abertura / 0 Interm / 1 Fechamento
-    if (isWeekend && workingFixed.length === 2 && fullPlantonistas.length === 0) {
-      const refPair = (dayOfWeek === 6) ? weekPlan.satWorkPair : weekPlan.sunWorkPair;
-      const orderedPair = [...workingFixed].sort((a, b) => {
-        const ia = refPair.findIndex(p => L2ScheduleRules.normalizeName(p.name) === L2ScheduleRules.normalizeName(a.name));
-        const ib = refPair.findIndex(p => L2ScheduleRules.normalizeName(p.name) === L2ScheduleRules.normalizeName(b.name));
-        return (ia === -1 ? 9 : ia) - (ib === -1 ? 9 : ib);
-      });
-      const openIdx = weekPlan.invertWeekendSlots ? 1 : 0;
-      const closeIdx = weekPlan.invertWeekendSlots ? 0 : 1;
-      slots[0].push({ employeeName: orderedPair[openIdx].name, color: 'RED' });
-      slots[2].push({ employeeName: orderedPair[closeIdx].name, color: 'RED' });
+    // Caso 3: 2 fixos trabalhando (inclusive Sábado, Domingo ou Quinta/Sexta) -> SEMPRE 1 Abertura / 0 Interm / 1 Fechamento
+    if (count === 2) {
+      if (isWeekend) {
+        const refPair = (dayOfWeek === 6) ? weekPlan.satWorkPair : weekPlan.sunWorkPair;
+        const orderedPair = [...workingFixed].sort((a, b) => {
+          const ia = refPair.findIndex(p => L2ScheduleRules.normalizeName(p.name) === L2ScheduleRules.normalizeName(a.name));
+          const ib = refPair.findIndex(p => L2ScheduleRules.normalizeName(p.name) === L2ScheduleRules.normalizeName(b.name));
+          return (ia === -1 ? 9 : ia) - (ib === -1 ? 9 : ib);
+        });
+        const openIdx = weekPlan.invertWeekendSlots ? 1 : 0;
+        const closeIdx = weekPlan.invertWeekendSlots ? 0 : 1;
+        slots[0].push({ employeeName: orderedPair[openIdx].name, color: 'RED' });
+        slots[2].push({ employeeName: orderedPair[closeIdx].name, color: 'RED' });
+      } else {
+        slots[0].push({ employeeName: workingFixed[0].name, color: workColor });
+        slots[2].push({ employeeName: workingFixed[1].name, color: workColor });
+      }
       return slots;
     }
 
-    // Caso Geral (2 -> 1/0/1, 3 -> 1/1/1, 4 -> 2/0/2, 5 -> 2/1/2, 6 -> 2/2/2)
-    // Inclui segunda-feira feriado (3 trabalhando), aniversário (4 na terça ou 1-2 no sábado), férias (2 ou 3) e equipes com 5 ou 6!
-    const [cap0, cap1, cap2] = L2ScheduleRules.getDistributionCounts(totalFullWorking);
-    const caps = [cap0, cap1, cap2];
-    const remainingFixed = [...workingFixed];
-
-    // 1. Primeiro posiciona plantonistas integrais nos seus turnos solicitados (se houver vaga na distribuição)
-    const extraPlantonistas = [];
-    fullPlantonistas.forEach(fp => {
-      if (slots[fp.shiftIdx].length < caps[fp.shiftIdx]) {
-        slots[fp.shiftIdx].push(fp.worker);
-      } else {
-        extraPlantonistas.push(fp.worker);
-      }
-    });
-
-    // 2. Se for dia de 4 pessoas (2/0/2) com 4 fixos -> forma duplas balanceadas (Novato + Experiente)
-    if (totalFullWorking === 4 && remainingFixed.length === 4 && cap1 === 0) {
-      const [g1, g2] = this.formBalancedPairs(remainingFixed, team.pairA, team.pairB);
+    // Caso 4: 4 fixos em qualquer dia -> 2/0/2 com duplas balanceadas (Novato + Experiente)
+    if (count === 4) {
+      const [g1, g2] = this.formBalancedPairs(workingFixed, team.pairA, team.pairB);
       const openGroup = weekPlan.isEvenWeek ? g1 : g2;
       const closeGroup = weekPlan.isEvenWeek ? g2 : g1;
       openGroup.forEach(e => slots[0].push({ employeeName: e.name, color: workColor }));
@@ -2520,10 +2716,12 @@ class PharmacyScheduler {
       return slots;
     }
 
-    // 3. Em dias úteis (Ter-Sex), respeita os titulares nos seus próprios turnos sempre que houver vaga na capacidade
+    // Caso Geral: 1 -> 1/0/0, 3 -> 1/1/1, 5 -> 2/1/2, 6 -> 2/2/2
+    const caps = L2ScheduleRules.getDistributionCounts(count);
     const unplaced = [];
+
     if (dayOfWeek >= 2 && dayOfWeek <= 5) {
-      remainingFixed.forEach(emp => {
+      workingFixed.forEach(emp => {
         const norm = L2ScheduleRules.normalizeName(emp.name);
         const role = weekPlan.tueFriRoleByName[norm];
         if ((role === 0 || role === 1 || role === 2) && slots[role].length < caps[role]) {
@@ -2533,45 +2731,177 @@ class PharmacyScheduler {
         }
       });
     } else {
-      remainingFixed.forEach(e => unplaced.push(e));
+      workingFixed.forEach(e => unplaced.push(e));
     }
 
-    // 4. Aloca os demais combinando novato+experiente onde houver 2 vagas no mesmo turno
-    const allRemainingWorkers = [
-      ...unplaced.map(e => ({ employeeName: e.name, color: workColor, _emp: e })),
-      ...extraPlantonistas
-    ];
-
-    // Preenche turnos com prioridade Abertura (0) -> Fechamento (2) -> Intermediário (1)
     const fillOrder = [0, 2, 1];
-    while (allRemainingWorkers.length > 0) {
+    while (unplaced.length > 0) {
       let placed = false;
       for (const t of fillOrder) {
-        if (slots[t].length < caps[t] && allRemainingWorkers.length > 0) {
-          // Se já tem 1 pessoa no turno, tenta parear novato com experiente
+        if (slots[t].length < caps[t] && unplaced.length > 0) {
           let pickIdx = 0;
-          if (slots[t].length === 1 && allRemainingWorkers.length > 1) {
+          if (slots[t].length === 1 && unplaced.length > 1) {
             const firstIsNovice = L2ScheduleRules.isNoviceEmployee({ name: slots[t][0].employeeName });
-            const complementaryIdx = allRemainingWorkers.findIndex(item => {
-              const candIsNovice = L2ScheduleRules.isNoviceEmployee(item._emp || { name: item.employeeName });
-              return candIsNovice !== firstIsNovice;
-            });
-            if (complementaryIdx !== -1) pickIdx = complementaryIdx;
+            const compIdx = unplaced.findIndex(item => L2ScheduleRules.isNoviceEmployee(item) !== firstIsNovice);
+            if (compIdx !== -1) pickIdx = compIdx;
           }
-          const picked = allRemainingWorkers.splice(pickIdx, 1)[0];
-          delete picked._emp;
-          slots[t].push(picked);
+          const picked = unplaced.splice(pickIdx, 1)[0];
+          slots[t].push({ employeeName: picked.name, color: workColor });
           placed = true;
         }
       }
       if (!placed) {
-        const leftover = allRemainingWorkers.shift();
-        delete leftover._emp;
-        slots[1].push(leftover);
+        const leftover = unplaced.shift();
+        slots[1].push({ employeeName: leftover.name, color: workColor });
       }
     }
 
     return slots;
+  }
+
+  /**
+   * Correção 1:
+   * Aplica preferências individuais SOMENTE se a distribuição final continuar correta e
+   * NUNCA deixando Abertura (0) ou Fechamento (2) vazios.
+   * Só executa troca 1-para-1 válida entre colaboradores FIXOS trabalhando, preservando
+   * as contagens aprovadas e a composição Novato+Experiente das duplas.
+   */
+  enforceShiftPreferences(slots, dayOfWeek, fixedEmpsList) {
+    if (!fixedEmpsList || fixedEmpsList.length === 0) return;
+
+    const getFixedWorkersInSlot = (sIdx) => slots[sIdx].filter(w =>
+      L2ScheduleRules.isWorkerWorking(w) &&
+      !w.isPlantonista &&
+      !L2ScheduleRules.isPlantonistaByName(w.employeeName, fixedEmpsList)
+    );
+
+    const isBalancedPairIfTwo = (workerList) => {
+      if (workerList.length !== 2) return true;
+      const hasNoviceInTeam = fixedEmpsList.some(e => L2ScheduleRules.isNoviceEmployee(e));
+      const hasExpInTeam = fixedEmpsList.some(e => L2ScheduleRules.isExperiencedEmployee(e));
+      if (!hasNoviceInTeam || !hasExpInTeam) return true;
+      const n0 = L2ScheduleRules.isNoviceEmployee({ name: workerList[0].employeeName });
+      const n1 = L2ScheduleRules.isNoviceEmployee({ name: workerList[1].employeeName });
+      return n0 !== n1;
+    };
+
+    const getPreferredSlotForEmp = (emp) => {
+      if (!emp || !emp.prefShift || emp.prefShift === 'NONE' || L2ScheduleRules.isPlantonista(emp)) return -1;
+      if (emp.prefShift === 'NIGHT_WEEKDAY') {
+        if (dayOfWeek >= 1 && dayOfWeek <= 4) return 2;
+        if (dayOfWeek === 5) return 0;
+        return -1;
+      }
+      if (emp.prefShift === 'SHIFT_1') return 0;
+      if (emp.prefShift === 'SHIFT_2') return 1;
+      if (emp.prefShift === 'SHIFT_3') return 2;
+      return -1;
+    };
+
+    const totalFixedWorking = getFixedWorkersInSlot(0).length + getFixedWorkersInSlot(1).length + getFixedWorkersInSlot(2).length;
+    if (totalFixedWorking < 2) return;
+
+    fixedEmpsList.forEach(emp => {
+      const targetSlotIdx = getPreferredSlotForEmp(emp);
+      if (targetSlotIdx === -1) return;
+
+      const empNorm = L2ScheduleRules.normalizeName(emp.name);
+      let currentSlotIdx = -1;
+      let workerIdxInSlot = -1;
+      for (let s = 0; s < 3; s++) {
+        const idx = slots[s].findIndex(w =>
+          L2ScheduleRules.normalizeName(w.employeeName) === empNorm &&
+          L2ScheduleRules.isWorkerWorking(w) &&
+          !w.isPlantonista
+        );
+        if (idx !== -1) {
+          currentSlotIdx = s;
+          workerIdxInSlot = idx;
+          break;
+        }
+      }
+      if (currentSlotIdx === -1 || currentSlotIdx === targetSlotIdx) return;
+
+      // Com apenas 2 fixos trabalhando (1 Abertura / 1 Fechamento), nunca mover fixo para Intermediário (Slot 1)
+      if (totalFixedWorking === 2 && targetSlotIdx === 1) return;
+
+      // Só realiza troca 1-para-1 com outro FIXO trabalhando que esteja no turno desejado (nunca esvazia turno!)
+      const candidateIndices = [];
+      for (let i = 0; i < slots[targetSlotIdx].length; i++) {
+        const tw = slots[targetSlotIdx][i];
+        if (!L2ScheduleRules.isWorkerWorking(tw) || tw.isPlantonista) continue;
+        const targetEmp = fixedEmpsList.find(e => L2ScheduleRules.normalizeName(e.name) === L2ScheduleRules.normalizeName(tw.employeeName));
+        if (!targetEmp || L2ScheduleRules.isPlantonista(targetEmp)) continue;
+        const targetPref = getPreferredSlotForEmp(targetEmp);
+        // Só troca se o colega não tiver preferência fixa pelo turno atual dele (ou preferir justamente o turno de origem)
+        if (targetPref === -1 || targetPref === currentSlotIdx) {
+          candidateIndices.push(i);
+        }
+      }
+
+      for (const candIdx of candidateIndices) {
+        // Simula a troca 1-para-1 e valida invariantes (distribuição e pareamento Novato+Experiente)
+        const testSrc = [...getFixedWorkersInSlot(currentSlotIdx)];
+        const testDst = [...getFixedWorkersInSlot(targetSlotIdx)];
+        const movingW = slots[currentSlotIdx][workerIdxInSlot];
+        const swappingW = slots[targetSlotIdx][candIdx];
+
+        const srcPos = testSrc.indexOf(movingW);
+        const dstPos = testDst.indexOf(swappingW);
+        if (srcPos === -1 || dstPos === -1) continue;
+
+        testSrc[srcPos] = swappingW;
+        testDst[dstPos] = movingW;
+
+        if (!isBalancedPairIfTwo(testSrc) || !isBalancedPairIfTwo(testDst)) {
+          continue;
+        }
+
+        // Troca aprovada: mantém exatamente a mesma distribuição de turnos
+        slots[currentSlotIdx][workerIdxInSlot] = swappingW;
+        slots[targetSlotIdx][candIdx] = movingW;
+        break;
+      }
+    });
+
+    // Verificação final de invariantes: com >= 2 fixos trabalhando, Abertura (0) e Fechamento (2) nunca podem ficar vazios
+    this.verifyAndRepairFixedCoverage(slots, fixedEmpsList);
+  }
+
+  verifyAndRepairFixedCoverage(slots, fixedEmpsList) {
+    const getFixed = (sIdx) => slots[sIdx].filter(w =>
+      L2ScheduleRules.isWorkerWorking(w) &&
+      !w.isPlantonista &&
+      !L2ScheduleRules.isPlantonistaByName(w.employeeName, fixedEmpsList)
+    );
+
+    const totalFixed = getFixed(0).length + getFixed(1).length + getFixed(2).length;
+    if (totalFixed < 2) return;
+
+    const targetCaps = L2ScheduleRules.getDistributionCounts(totalFixed);
+
+    // Garante obrigatoriamente Abertura (0) >= targetCaps[0] e Fechamento (2) >= targetCaps[2]
+    const moveOneFixed = (fromSlot, toSlot) => {
+      const idx = slots[fromSlot].findIndex(w =>
+        L2ScheduleRules.isWorkerWorking(w) &&
+        !w.isPlantonista &&
+        !L2ScheduleRules.isPlantonistaByName(w.employeeName, fixedEmpsList)
+      );
+      if (idx !== -1) {
+        const [moved] = slots[fromSlot].splice(idx, 1);
+        slots[toSlot].push(moved);
+        return true;
+      }
+      return false;
+    };
+
+    for (const reqSlot of [0, 2, 1]) {
+      while (getFixed(reqSlot).length < targetCaps[reqSlot]) {
+        const donorSlot = [1, 0, 2].find(s => s !== reqSlot && getFixed(s).length > targetCaps[s]);
+        if (donorSlot === undefined) break;
+        if (!moveOneFixed(donorSlot, reqSlot)) break;
+      }
+    }
   }
 
   generateFiveByTwoSchedule(year, month) {
@@ -2618,7 +2948,7 @@ class PharmacyScheduler {
       }
       const weekPlan = weekPlanCache[mondayKey];
 
-      // Classifica os fixos do dia: Férias, Folga ou Trabalho
+      // Classifica os FIXOS do dia: Férias, Folga ou Trabalho
       const vacationList = [];
       const dayOffList = [];
       const workingFixed = [];
@@ -2639,33 +2969,21 @@ class PharmacyScheduler {
         }
       });
 
-      // Avalia plantonistas efetivamente lançados para este dia (ex.: Carlos com dia/período explícito)
-      const fullPlantonistas = [];
-      const partialPlantonistas = [];
+      // Plantonistas em férias aparecem apenas na linha do meio em vermelho riscado (não entram como trabalhando)
       plantonistas.forEach(p => {
         const onVac = Boolean(this.store?.isEmployeeOnVacationOnDate && this.store.isEmployeeOnVacationOnDate(p, dayKey));
         if (onVac) {
           vacationList.push(p);
-          return;
         }
-        const built = this.buildPlantonistaWorker(p, dayOfWeek);
-        if (!built) return;
-        if (built.worker.isPartialPlantao) partialPlantonistas.push(built);
-        else fullPlantonistas.push(built);
       });
 
-      // Distribui trabalhadores efetivos seguindo a matriz da Seção 2 e o rodízio da Seção 4
-      const slots = this.distributeWorkingEmployees(workingFixed, fullPlantonistas, dayOfWeek, weekPlan, team);
+      // 1. Distribui os FIXOS efetivamente trabalhando (antes de acrescentar plantonista)
+      const slots = this.distributeWorkingFixed(workingFixed, dayOfWeek, weekPlan, team);
 
-      // Adiciona plantões parciais exatamente no turno/período lançado (cobre apenas aquele período)
-      partialPlantonistas.forEach(pp => {
-        slots[pp.shiftIdx].push(pp.worker);
-      });
-
-      // Aplica preferências explícitas (quando alguém tiver preferência fixa cadastrada)
+      // 2. Aplica preferências individuais dos fixos garantindo Abertura e Fechamento (Correção 1)
       this.enforceShiftPreferences(slots, dayOfWeek, team.ordered);
 
-      // Adiciona nomes em FOLGA (verde riscado) no turno previsto (inclusive sábado/domingo), sem contar como trabalho
+      // 3. Adiciona nomes em FOLGA (verde riscado) no turno previsto (inclusive sábado/domingo), sem contar como trabalho
       dayOffList.forEach(emp => {
         const expectedTurn = this.getExpectedTurnForDayOff(emp, dayOfWeek, weekPlan);
         slots[expectedTurn].push({
@@ -2675,7 +2993,7 @@ class PharmacyScheduler {
         });
       });
 
-      // Adiciona nomes em FÉRIAS (vermelho riscado) na linha do meio (2º turno / Slot 1), sem contar como trabalho
+      // 4. Adiciona nomes em FÉRIAS (vermelho riscado) na linha do meio (2º turno / Slot 1), sem contar como trabalho
       vacationList.forEach(ve => {
         const vNorm = L2ScheduleRules.normalizeName(ve.name);
         slots[0] = slots[0].filter(w => L2ScheduleRules.normalizeName(w.employeeName) !== vNorm);
@@ -2688,14 +3006,21 @@ class PharmacyScheduler {
         });
       });
 
-      // Calcula e grava os turnos e intervalos oficiais (Seção 3)
-      L2ScheduleRules.recalculateDayIntervals(slots);
+      // 5. Reconciliação automática do Plantonista por função (Sex-Dom com < 3 fixos -> Intermediário 07h-11h / 16h-20h)
+      //    e cálculo oficial de horários e intervalos (Correção 2)
+      const { dayObj } = L2ScheduleRules.reconcileDayObj(
+        {
+          dayNumber: day,
+          dayOfWeek: dayOfWeek,
+          slots: slots.map(turnWorkers => ({ workers: turnWorkers }))
+        },
+        dayKey,
+        activeEmployees,
+        this.store,
+        { isManualEdit: false }
+      );
 
-      daysSchedule[dayKey] = {
-        dayNumber: day,
-        dayOfWeek: dayOfWeek,
-        slots: slots.map(turnWorkers => ({ workers: turnWorkers }))
-      };
+      daysSchedule[dayKey] = dayObj;
     }
 
     return {
@@ -2709,64 +3034,16 @@ class PharmacyScheduler {
       days: daysSchedule
     };
   }
-
-  enforceShiftPreferences(slots, dayOfWeek, empsList) {
-    if (!empsList || empsList.length === 0) return;
-
-    empsList.forEach(emp => {
-      if (!emp || !emp.prefShift || emp.prefShift === 'NONE' || L2ScheduleRules.isPlantonista(emp)) return;
-      const empNorm = L2ScheduleRules.normalizeName(emp.name);
-
-      let currentSlotIdx = -1;
-      let workerObj = null;
-      for (let s = 0; s < 3; s++) {
-        const foundIdx = slots[s].findIndex(w => L2ScheduleRules.normalizeName(w.employeeName) === empNorm && L2ScheduleRules.isWorkerWorking(w));
-        if (foundIdx !== -1) {
-          currentSlotIdx = s;
-          workerObj = slots[s][foundIdx];
-          break;
-        }
-      }
-      if (currentSlotIdx === -1) return;
-
-      let targetSlotIdx = -1;
-      if (emp.prefShift === 'NIGHT_WEEKDAY') {
-        if (dayOfWeek >= 1 && dayOfWeek <= 4) targetSlotIdx = 2;
-        else if (dayOfWeek === 5) targetSlotIdx = 0;
-      } else if (emp.prefShift === 'SHIFT_1') {
-        targetSlotIdx = 0;
-      } else if (emp.prefShift === 'SHIFT_2') {
-        targetSlotIdx = 1;
-      } else if (emp.prefShift === 'SHIFT_3') {
-        targetSlotIdx = 2;
-      }
-
-      if (targetSlotIdx !== -1 && targetSlotIdx !== currentSlotIdx) {
-        const idxInCurrent = slots[currentSlotIdx].findIndex(w => L2ScheduleRules.normalizeName(w.employeeName) === empNorm && L2ScheduleRules.isWorkerWorking(w));
-        if (idxInCurrent !== -1) slots[currentSlotIdx].splice(idxInCurrent, 1);
-
-        let swapped = false;
-        for (let i = 0; i < slots[targetSlotIdx].length; i++) {
-          const targetWorker = slots[targetSlotIdx][i];
-          if (!L2ScheduleRules.isWorkerWorking(targetWorker)) continue;
-          const targetEmp = empsList.find(e => L2ScheduleRules.normalizeName(e.name) === L2ScheduleRules.normalizeName(targetWorker.employeeName));
-          if (!targetEmp || targetEmp.prefShift === 'NONE') {
-            const [movedTarget] = slots[targetSlotIdx].splice(i, 1);
-            slots[currentSlotIdx].push(movedTarget);
-            slots[targetSlotIdx].push(workerObj);
-            swapped = true;
-            break;
-          }
-        }
-        if (!swapped) slots[targetSlotIdx].push(workerObj);
-      }
-    });
-  }
 }
 
 /**
- * L2ScheduleValidator - Motor de Avisos Informativos (A: Domingos Consecutivos, B: <2 Folgas, C: >40h)
- * Recalcula em tempo real durante a edição manual, antes de salvar, e após arrastar/soltar ou colar.
+ * L2ScheduleValidator - Motor de Avisos Informativos:
+ * - Aviso A: Domingos Consecutivos (cruzando meses + limite individual por sexo)
+ * - Aviso B: Menos de 2 Folgas Semanais (conta apenas folgas explicitamente registradas;
+ *            diferencia dia trabalhado, folga explícita, férias, dia gerado sem atribuição e
+ *            parte da semana ainda não gerada!)
+ * - Aviso C: Mais de 40h Semanais (exato em minutos; 40h00 OK, 40h01 avisa)
+ * - Avisos de Cobertura/Reforço (Sex-Dom com < 3 fixos sem plantonista disponível ou < 2 fixos com turno descoberto)
  */
 class L2ScheduleValidator {
   constructor(store) {
@@ -2802,6 +3079,8 @@ class L2ScheduleValidator {
 
   getEmployeeDaySummary(emp, dateKey, allSchedules) {
     const empNorm = L2ScheduleRules.normalizeName(emp.name);
+    const ym = dateKey.slice(0, 7);
+    const monthHasSchedule = this.hasScheduleDataForMonth(allSchedules, ym);
     const dayData = this.getDayFromSchedulesMap(allSchedules, dateKey);
     const slots = this.getDayWorkersNormalized(dayData);
 
@@ -2824,8 +3103,16 @@ class L2ScheduleValidator {
       }
     }
 
+    let status = 'UNGENERATED';
+    if (isWorking) status = 'WORKED';
+    else if (isVacation) status = 'VACATION';
+    else if (isExplicitDayOff) status = 'EXPLICIT_DAY_OFF';
+    else if (monthHasSchedule || Boolean(dayData)) status = 'UNASSIGNED';
+
     return {
+      monthHasSchedule,
       hasDayRecord: Boolean(dayData),
+      status,
       isWorking,
       isExplicitDayOff,
       isVacation,
@@ -2833,23 +3120,14 @@ class L2ScheduleValidator {
     };
   }
 
-  /**
-   * Avalia todos os avisos (A, B, C) para um conjunto de datas ou para um mês inteiro.
-   * @param {Object} options
-   *   - allSchedules: mapa { 'YYYY-MM': scheduleObj } (pode conter rascunho não salvo)
-   *   - targetYearMonth: 'YYYY-MM' (usado quando targetDateKeys não é passado)
-   *   - targetDateKeys: Array<'YYYY-MM-DD'> (usado em edições/trocas pontuais para checar semanas/domingos afetados)
-   *   - employees: lista opcional de colaboradores
-   */
   evaluate({ allSchedules, targetYearMonth = null, targetDateKeys = null, employees = null }) {
     const warnings = [];
     const schedulesMap = allSchedules || (this.store?.getAllSchedules ? this.store.getAllSchedules() : {});
     const allEmps = Array.isArray(employees) ? employees : (this.store?.getEmployees ? this.store.getEmployees() : []);
-    // Apenas colaboradores fixos ativos entram nos avisos A, B e C (Carlos continua no regime de plantões)
-    const fixedEmps = allEmps.filter(e => e && e.status !== 'INACTIVE' && !L2ScheduleRules.isPlantonista(e));
+    const activeEmps = allEmps.filter(e => e && e.status !== 'INACTIVE');
+    const fixedEmps = activeEmps.filter(e => !L2ScheduleRules.isPlantonista(e));
     if (fixedEmps.length === 0) return warnings;
 
-    // Determina as datas-alvo a inspecionar
     let inspectDateKeys = [];
     if (Array.isArray(targetDateKeys) && targetDateKeys.length > 0) {
       inspectDateKeys = [...new Set(targetDateKeys.filter(Boolean))].sort();
@@ -2896,7 +3174,6 @@ class L2ScheduleValidator {
         const sunSummary = this.getEmployeeDaySummary(emp, sunKey, schedulesMap);
         if (!sunSummary.isWorking) return;
 
-        // Expande para trás (domingos anteriores trabalhados, mesmo em mês anterior)
         let startSun = L2ScheduleRules.parseIsoDate(sunKey);
         while (true) {
           const prevSun = new Date(startSun.getFullYear(), startSun.getMonth(), startSun.getDate() - 7);
@@ -2908,7 +3185,6 @@ class L2ScheduleValidator {
           }
         }
 
-        // Expande para frente (domingos seguintes trabalhados, mesmo em mês seguinte)
         const runDates = [];
         let cursor = new Date(startSun.getFullYear(), startSun.getMonth(), startSun.getDate());
         while (true) {
@@ -2938,17 +3214,14 @@ class L2ScheduleValidator {
           let exceedsIndividualLimit = false;
 
           if (emp.gender === 'F') {
-            // Feminino: referência 1 domingo trabalhado e 1 folga
             exceedsIndividualLimit = true;
             message += ' Também excede o limite individual (Feminino: referência de trabalhar 1 domingo e folgar no seguinte).';
           } else if (emp.gender === 'M') {
-            // Masculino: ao menos 1 domingo de folga em qualquer sequência de 3 domingos
             if (runDates.length >= 3) {
               exceedsIndividualLimit = true;
               message += ' Também excede o limite individual (Masculino: deve haver ao menos 1 domingo de folga em qualquer sequência de 3 domingos).';
             }
           } else {
-            // Sexo pendente em cadastro antigo: mantém domingos alternados como referência
             exceedsIndividualLimit = true;
             message += ' Cadastro de sexo pendente: mantendo a referência de domingos alternados (1 trabalhado e 1 de folga).';
           }
@@ -2967,7 +3240,9 @@ class L2ScheduleValidator {
     });
 
     // =========================================================================
-    // AVISO B — MENOS DE DUAS FOLGAS NA SEMANA (Segunda a Domingo)
+    // AVISO B — MENOS DE DUAS FOLGAS NA SEMANA (Correção 3)
+    // Diferencia: dia trabalhado, folga explícita, férias, dia gerado sem atribuição e
+    // parte da semana ainda não gerada!
     // AVISO C — MAIS DE 40 HORAS NA SEMANA (em minutos exatos; 40h01 já avisa)
     // =========================================================================
     sortedWeekKeys.forEach(monKey => {
@@ -2977,38 +3252,75 @@ class L2ScheduleValidator {
 
       fixedEmps.forEach(emp => {
         let workedDaysCount = 0;
-        let nonWorkingDatesCount = 0;
-        let vacationDaysCount = 0;
         let weekNetMinutes = 0;
+        const explicitOffDates = [];
+        const vacationDates = [];
+        const unassignedDates = [];
+        const ungeneratedDates = [];
 
         weekDates.forEach(wd => {
           const sum = this.getEmployeeDaySummary(emp, wd.dateKey, schedulesMap);
-          if (sum.isWorking) {
+          if (sum.status === 'WORKED') {
             workedDaysCount++;
             weekNetMinutes += sum.netMinutes;
+          } else if (sum.status === 'VACATION') {
+            vacationDates.push(wd);
+          } else if (sum.status === 'EXPLICIT_DAY_OFF') {
+            explicitOffDates.push(wd);
+          } else if (sum.status === 'UNASSIGNED') {
+            unassignedDates.push(wd);
           } else {
-            nonWorkingDatesCount++;
-            if (sum.isVacation) vacationDaysCount++;
+            ungeneratedDates.push(wd);
           }
         });
 
-        // Se a pessoa não trabalhou nenhum dia nesta semana, não dispara aviso B ou C
         if (workedDaysCount === 0) return;
 
-        // AVISO B: Menos de 2 folgas (datas distintas sem trabalho; afastamentos por férias contam como não-trabalho para evitar aviso indevido)
-        if (nonWorkingDatesCount < 2) {
-          const folgasTxt = nonWorkingDatesCount === 0
+        // Conta como folga APENAS datas explicitamente registradas como folga;
+        // férias são tratadas como afastamento para evitar aviso indevido.
+        // Dias já gerados sem atribuição NÃO completam as duas folgas do 5x2!
+        const effectiveRestCount = explicitOffDates.length + vacationDates.length;
+
+        if (effectiveRestCount < 2) {
+          const folgasNum = explicitOffDates.length;
+          const folgasTxt = folgasNum === 0
             ? 'nenhuma das 2 folgas (0 de 2)'
-            : `apenas ${nonWorkingDatesCount} das 2 folgas`;
+            : `apenas ${folgasNum} das 2 folgas`;
+
+          let message = `${emp.name} tem ${folgasTxt} na semana de ${monBr} a ${sunBr}.`;
+
+          if (unassignedDates.length > 0) {
+            const formattedUnassigned = unassignedDates.map(wd =>
+              `${L2ScheduleRules.WEEKDAY_NAMES[wd.dayOfWeek]}, ${L2ScheduleRules.formatDateBrShort(wd.dateKey)}`
+            );
+            if (formattedUnassigned.length === 1) {
+              message += ` ${formattedUnassigned[0]}, está sem atribuição.`;
+            } else {
+              const last = formattedUnassigned.pop();
+              message += ` ${formattedUnassigned.join('; ')} e ${last} estão sem atribuição.`;
+            }
+          }
+
+          if (ungeneratedDates.length > 0) {
+            const firstUng = L2ScheduleRules.formatDateBrShort(ungeneratedDates[0].dateKey);
+            const lastUng = L2ScheduleRules.formatDateBrShort(ungeneratedDates[ungeneratedDates.length - 1].dateKey);
+            const rangeText = firstUng === lastUng ? firstUng : `${firstUng} a ${lastUng}`;
+            message += ` Semana incompleta: parte da semana (${rangeText}) ainda não foi gerada.`;
+          }
+
+          const isOnlyIncomplete = (unassignedDates.length === 0 && ungeneratedDates.length > 0 && workedDaysCount < 6);
           warnings.push({
             code: 'LOW_DAYS_OFF',
-            severity: nonWorkingDatesCount === 0 ? 'error' : 'warning',
+            severity: (folgasNum === 0 && !isOnlyIncomplete) ? 'error' : 'warning',
             employeeName: emp.name,
             weekStart: weekDates[0].dateKey,
             weekEnd: weekDates[6].dateKey,
-            daysOffCount: nonWorkingDatesCount,
-            vacationDaysCount,
-            message: `${emp.name} tem ${folgasTxt} na semana de ${monBr} a ${sunBr}.`
+            daysOffCount: folgasNum,
+            vacationDaysCount: vacationDates.length,
+            unassignedDates: unassignedDates.map(wd => wd.dateKey),
+            ungeneratedDates: ungeneratedDates.map(wd => wd.dateKey),
+            isIncompleteWeek: ungeneratedDates.length > 0,
+            message
           });
         }
 
@@ -3029,6 +3341,80 @@ class L2ScheduleValidator {
           });
         }
       });
+    });
+
+    // =========================================================================
+    // AVISOS DE COBERTURA / REFORÇO (Correção 2 — Sexta a Domingo com < 3 fixos)
+    // =========================================================================
+    inspectDateKeys.forEach(dk => {
+      const ym = dk.slice(0, 7);
+      if (!this.hasScheduleDataForMonth(schedulesMap, ym)) return;
+      const dayData = this.getDayFromSchedulesMap(schedulesMap, dk);
+      if (!dayData) return;
+
+      const dt = L2ScheduleRules.parseIsoDate(dk);
+      const dow = dt.getDay();
+      if (dow !== 5 && dow !== 6 && dow !== 0) return;
+
+      const slots = this.getDayWorkersNormalized(dayData);
+      const dayHasAnyEntry = slots.some(list => list.length > 0);
+      if (!dayHasAnyEntry) return;
+
+      const workingFixedNames = new Set();
+      let workingPlantonistaCount = 0;
+      let workingOpenCount = 0;
+      let workingCloseCount = 0;
+
+      for (let t = 0; t < 3; t++) {
+        slots[t].forEach(w => {
+          if (!L2ScheduleRules.isWorkerWorking(w)) return;
+          if (t === 0) workingOpenCount++;
+          if (t === 2) workingCloseCount++;
+          const isP = Boolean(w.isPlantonista || L2ScheduleRules.isPlantonistaByName(w.employeeName, allEmps));
+          if (isP) workingPlantonistaCount++;
+          else workingFixedNames.add(L2ScheduleRules.normalizeName(w.employeeName));
+        });
+      }
+
+      const workingFixedCount = workingFixedNames.size;
+      const dayName = L2ScheduleRules.WEEKDAY_NAMES[dow];
+      const brDate = L2ScheduleRules.formatDateBrShort(dk);
+
+      // Com 1 ou 0 fixos -> sinaliza turnos obrigatórios descobertos (Abertura e/ou Fechamento)
+      if (workingFixedCount <= 1) {
+        const missingTurns = [];
+        if (workingOpenCount === 0) missingTurns.push('Abertura');
+        if (workingCloseCount === 0) missingTurns.push('Fechamento');
+        if (missingTurns.length > 0) {
+          warnings.push({
+            code: 'UNCOVERED_TURNS',
+            severity: 'error',
+            dateKey: dk,
+            workingFixedCount,
+            missingTurns,
+            message: `Turnos descobertos em ${dayName}, ${brDate}: apenas ${workingFixedCount} fixo(s) trabalhando. Falta cobertura na ${missingTurns.join(' e no ')}.`
+          });
+        }
+      }
+
+      // Com < 3 fixos e sem plantonista trabalhando -> sinaliza necessidade de reforço (férias/indisponibilidade ou retirada manual)
+      if (workingFixedCount < 3 && workingPlantonistaCount === 0) {
+        const wasManualRemoval = Boolean(
+          dayData.manualPlantonistaRemovedAll ||
+          (Array.isArray(dayData.manualPlantonistaRemoved) && dayData.manualPlantonistaRemoved.length > 0)
+        );
+        const detail = wasManualRemoval
+          ? 'plantonista retirado manualmente nesta data'
+          : 'plantonista de férias ou indisponível na data';
+        warnings.push({
+          code: 'REINFORCEMENT_NEEDED',
+          severity: 'warning',
+          dateKey: dk,
+          workingFixedCount,
+          wasManualRemoval,
+          message: `Necessidade de reforço em ${dayName}, ${brDate}: apenas ${workingFixedCount} fixo(s) trabalhando (${detail}).`
+        });
+      }
     });
 
     return warnings;
@@ -3246,8 +3632,7 @@ class CalendarManager {
 
     const handleViewportResize = () => {
       if (window.innerWidth <= 932) {
-        this.renderAdminWarningsPanel();
-    this.measureAndSyncMobileColumnWidths();
+        this.measureAndSyncMobileColumnWidths();
       }
     };
     window.addEventListener('resize', handleViewportResize);
@@ -4024,6 +4409,7 @@ class CalendarManager {
       else printableCal.classList.remove('admin-active');
     }
 
+    this.renderAdminWarningsPanel();
     this.measureAndSyncMobileColumnWidths();
 
     const hasWorkersLoaded = Boolean(
@@ -4136,6 +4522,8 @@ class CalendarManager {
       if (item.customTime) out.customTime = true;
       if (item.isPartialPlantao) out.isPartialPlantao = true;
       if (item.isPlantonista) out.isPlantonista = true;
+      if (item.autoPlantonista) out.autoPlantonista = true;
+      if (item.manualPlantonista) out.manualPlantonista = true;
       if (item.coversDinnerBreak) out.coversDinnerBreak = true;
       if (item.dinnerCoveredByIntermediario) out.dinnerCoveredByIntermediario = true;
       return out;
@@ -4619,16 +5007,47 @@ class CalendarManager {
       }
     }
 
-    if (window.L2ScheduleRules) {
-      window.L2ScheduleRules.recalculateDayIntervals(sourceNormalized);
-      if (source.dateKey !== targetDateKey) {
-        window.L2ScheduleRules.recalculateDayIntervals(targetNormalized);
-      }
+    const allEmployees = this.store.getEmployees() || [];
+    const movedIsPlant = Boolean(movedWorker && (movedWorker.isPlantonista || window.L2ScheduleRules?.isPlantonistaByName(movedWorker.employeeName, allEmployees)));
+    if (movedIsPlant) {
+      movedWorker.isPlantonista = true;
+      movedWorker.manualPlantonista = true;
+      delete movedWorker.autoPlantonista;
     }
 
     sourceDay.slots = sourceNormalized.map(wList => ({ workers: wList }));
     if (source.dateKey !== targetDateKey) {
       targetDay.slots = targetNormalized.map(wList => ({ workers: wList }));
+    }
+
+    if (window.L2ScheduleRules?.reconcileDayObj) {
+      const srcRes = window.L2ScheduleRules.reconcileDayObj(
+        sourceDay,
+        source.dateKey,
+        allEmployees,
+        this.store,
+        {
+          isManualEdit: false,
+          forceManualRemovedNames: (movedIsPlant && source.dateKey !== targetDateKey) ? [movedWorker.employeeName] : undefined
+        }
+      );
+      schedule.days[source.dateKey] = srcRes.dayObj;
+
+      if (source.dateKey !== targetDateKey) {
+        const dstRes = window.L2ScheduleRules.reconcileDayObj(
+          targetDay,
+          targetDateKey,
+          allEmployees,
+          this.store,
+          { isManualEdit: false }
+        );
+        schedule.days[targetDateKey] = dstRes.dayObj;
+      }
+    } else if (window.L2ScheduleRules) {
+      window.L2ScheduleRules.recalculateDayIntervals(sourceNormalized);
+      if (source.dateKey !== targetDateKey) {
+        window.L2ScheduleRules.recalculateDayIntervals(targetNormalized);
+      }
     }
 
     this.store.saveMonthSchedule(yearMonthKey, schedule);
@@ -4709,6 +5128,8 @@ class CalendarManager {
 
     rowEl.dataset.customTime = isCustom ? 'true' : 'false';
     rowEl.dataset.isVacation = (workerMeta && workerMeta.isVacation) ? 'true' : 'false';
+    rowEl.dataset.autoPlantonista = (workerMeta && workerMeta.autoPlantonista) ? 'true' : 'false';
+    rowEl.dataset.manualPlantonista = (workerMeta && workerMeta.manualPlantonista) ? 'true' : 'false';
 
     rowEl.innerHTML = `
       <div class="shift-worker-main-line">
@@ -4720,11 +5141,9 @@ class CalendarManager {
           <option value="GREEN" ${selectedColor === 'GREEN' ? 'selected' : ''}>Verde (Folga)</option>
           <option value="RED" ${selectedColor === 'RED' ? 'selected' : ''}>Vermelho (Fim Sem.)</option>
         </select>
-        ${isExtra ? `
-          <button type="button" class="btn-icon-danger btn-remove-worker" title="Remover" style="width: 32px; height: 32px; flex-shrink: 0;">
-            <i data-lucide="x" style="width: 13px; height: 13px;"></i>
-          </button>
-        ` : ''}
+        <button type="button" class="btn-icon-danger btn-remove-worker" title="Remover / Limpar" style="width: 32px; height: 32px; flex-shrink: 0;">
+          <i data-lucide="x" style="width: 13px; height: 13px;"></i>
+        </button>
       </div>
 
       <!-- IDEIA 2: Atalhos rápidos de Plantão Parcial (exibido quando selecionar Plantonista, ex.: CARLOS) -->
@@ -4806,6 +5225,7 @@ class CalendarManager {
 
     nameSel?.addEventListener('change', () => {
       rowEl.dataset.isVacation = 'false';
+      rowEl.dataset.autoPlantonista = 'false';
       const empObj = employees.find(e => e.name === nameSel.value);
       // Se selecionou plantonista com horário parcial configurado no cadastro, pré-preenche
       if (empObj && window.L2ScheduleRules?.isPlantonista(empObj) && empObj.onCallStart && empObj.onCallEnd) {
@@ -4886,7 +5306,16 @@ class CalendarManager {
     });
 
     rowEl.querySelector('.btn-remove-worker')?.addEventListener('click', () => {
-      rowEl.remove();
+      if (container.querySelectorAll('.shift-worker-row').length > 1) {
+        rowEl.remove();
+      } else {
+        if (nameSel) nameSel.value = '';
+        rowEl.dataset.customTime = 'false';
+        rowEl.dataset.isVacation = 'false';
+        rowEl.dataset.autoPlantonista = 'false';
+        rowEl.dataset.manualPlantonista = 'false';
+        syncRowVisibility();
+      }
       syncDefaultTimesForShift();
       this.refreshEditModalLiveWarnings();
     });
@@ -4926,6 +5355,13 @@ class CalendarManager {
           isPlantonista: isPlant
         };
 
+        if (row.dataset.autoPlantonista === 'true' && isPlant && !isDayOff && !isVacation && row.dataset.customTime !== 'true') {
+          workerObj.autoPlantonista = true;
+        }
+        if (row.dataset.manualPlantonista === 'true' && isPlant) {
+          workerObj.manualPlantonista = true;
+        }
+
         if (!isDayOff && !isVacation) {
           const p1s = row.querySelector('.worker-p1-start')?.value || '';
           const p1e = row.querySelector('.worker-p1-end')?.value || '';
@@ -4951,9 +5387,13 @@ class CalendarManager {
 
           if (row.dataset.customTime === 'true') {
             workerObj.customTime = true;
-            if (isPlant && window.L2ScheduleRules) {
-              const net = window.L2ScheduleRules.computeWorkerNetMinutes(workerObj, turnIdx);
-              if (net > 0 && net < 480) workerObj.isPartialPlantao = true;
+            if (isPlant) {
+              workerObj.manualPlantonista = true;
+              delete workerObj.autoPlantonista;
+              if (window.L2ScheduleRules) {
+                const net = window.L2ScheduleRules.computeWorkerNetMinutes(workerObj, turnIdx);
+                if (net > 0 && net < 480) workerObj.isPartialPlantao = true;
+              }
             }
           }
         }
@@ -4964,31 +5404,76 @@ class CalendarManager {
       newSlots.push(workers);
     }
 
-    if (window.L2ScheduleRules) {
-      window.L2ScheduleRules.recalculateDayIntervals(newSlots);
-    }
-
     return newSlots.map(wList => ({ workers: wList }));
   }
 
-  buildWarningsHtml(warnings, titleText = 'Avisos da Escala (Informativos)') {
-    if (!warnings || warnings.length === 0) return '';
+  /**
+   * Prévia e salvamento usam EXATAMENTE a mesma função de reconciliação (sem mutar a escala original).
+   * Cancelar o modal deixa o estado salvo 100% intacto; salvar grava exatamente o resultado da prévia.
+   */
+  buildReconciledDraftDayFromModal(dateKey) {
+    const yearMonthKey = dateKey.slice(0, 7);
+    const dayNumber = parseInt(dateKey.split('-')[2], 10);
+    const [y, m] = yearMonthKey.split('-').map(Number);
+    const dateObj = new Date(y, m - 1, dayNumber);
+
+    const savedMonth = this.store.getMonthSchedule(yearMonthKey);
+    const previousDayObj = savedMonth?.days?.[dateKey] ? JSON.parse(JSON.stringify(savedMonth.days[dateKey])) : null;
+
+    const rawDraftDay = {
+      dayNumber: dayNumber,
+      dayOfWeek: dateObj.getDay(),
+      slots: this.collectSlotsFromEditModal()
+    };
+
+    if (window.L2ScheduleRules?.reconcileDayObj) {
+      return window.L2ScheduleRules.reconcileDayObj(
+        rawDraftDay,
+        dateKey,
+        this.store.getEmployees() || [],
+        this.store,
+        { previousDayObj, isManualEdit: true }
+      );
+    }
+    return { dayObj: rawDraftDay, actions: [], workingFixedCount: 0 };
+  }
+
+  buildWarningsHtml(warnings, titleText = 'Avisos da Escala (Informativos)', previewActions = []) {
+    const hasWarnings = Array.isArray(warnings) && warnings.length > 0;
+    const hasActions = Array.isArray(previewActions) && previewActions.length > 0;
+    if (!hasWarnings && !hasActions) return '';
+
     const iconByCode = {
       CONSECUTIVE_SUNDAYS: '📅',
       LOW_DAYS_OFF: '🛌',
-      WEEKLY_OVERTIME: '⏱️'
+      WEEKLY_OVERTIME: '⏱️',
+      UNCOVERED_TURNS: '🚨',
+      REINFORCEMENT_NEEDED: '🛡️'
     };
-    const itemsHtml = warnings.map(w => {
+
+    const actionsHtml = (previewActions || []).map(act => {
+      if (act.type === 'AUTO_ADD') {
+        return `<div class="schedule-warning-item warn-item-preview"><span class="warn-icon">⚡</span><span class="warn-text">Prévia ao salvar: com ${act.workingFixedCount} fixo(s) trabalhando, <strong>${act.employeeName}</strong> (Plantonista) será incluído(a) automaticamente no Intermediário (07h–11h / 16h–20h).</span></div>`;
+      }
+      if (act.type === 'AUTO_REMOVE') {
+        return `<div class="schedule-warning-item warn-item-preview"><span class="warn-icon">⚡</span><span class="warn-text">Prévia ao salvar: com 3 ou mais fixos trabalhando, a inclusão automática de <strong>${act.employeeName}</strong> será retirada.</span></div>`;
+      }
+      return '';
+    }).join('');
+
+    const itemsHtml = (warnings || []).map(w => {
       const icon = iconByCode[w.code] || '⚠️';
       const sevClass = w.severity === 'error' ? 'warn-item-error' : 'warn-item-warning';
       return `<div class="schedule-warning-item ${sevClass}"><span class="warn-icon">${icon}</span><span class="warn-text">${w.message}</span></div>`;
     }).join('');
+
+    const totalCount = (warnings?.length || 0) + (previewActions?.length || 0);
     return `
       <div class="schedule-warnings-header">
-        <strong>⚠️ ${titleText} (${warnings.length})</strong>
-        <span class="schedule-warnings-sub">Informativo — você pode salvar ou ajustar a escala</span>
+        <strong>⚠️ ${titleText} (${totalCount})</strong>
+        <span class="schedule-warnings-sub">Informativo — você pode salvar ou cancelar sem alterar a escala</span>
       </div>
-      <div class="schedule-warnings-list">${itemsHtml}</div>
+      <div class="schedule-warnings-list">${actionsHtml}${itemsHtml}</div>
     `;
   }
 
@@ -5005,27 +5490,20 @@ class CalendarManager {
     }
     if (!allSchedules[yearMonthKey].days) allSchedules[yearMonthKey].days = {};
 
-    const dayNumber = parseInt(dateKey.split('-')[2], 10);
-    const [y, m] = yearMonthKey.split('-').map(Number);
-    const dateObj = new Date(y, m - 1, dayNumber);
-
-    allSchedules[yearMonthKey].days[dateKey] = {
-      dayNumber: dayNumber,
-      dayOfWeek: dateObj.getDay(),
-      slots: this.collectSlotsFromEditModal()
-    };
+    const reconciled = this.buildReconciledDraftDayFromModal(dateKey);
+    allSchedules[yearMonthKey].days[dateKey] = reconciled.dayObj;
 
     const warnings = window.scheduleValidator.evaluate({
       allSchedules: allSchedules,
       targetDateKeys: [dateKey]
     });
 
-    if (warnings.length === 0) {
+    if (warnings.length === 0 && (!reconciled.actions || reconciled.actions.length === 0)) {
       box.classList.add('hidden');
       box.innerHTML = '';
     } else {
       box.classList.remove('hidden');
-      box.innerHTML = this.buildWarningsHtml(warnings, 'Avisos antes de salvar');
+      box.innerHTML = this.buildWarningsHtml(warnings, 'Prévia e Avisos antes de salvar', reconciled.actions);
     }
   }
 
@@ -5039,7 +5517,6 @@ class CalendarManager {
     }
 
     const yearMonthKey = this.getYearMonthKey();
-    // Meses históricos anteriores a 2026-12 ficam intocados e sem alertas retroativos
     if (this.scheduler?.isProtectedHistoricalMonth && this.scheduler.isProtectedHistoricalMonth(yearMonthKey)) {
       panel.classList.add('hidden');
       panel.innerHTML = '';
@@ -5068,15 +5545,8 @@ class CalendarManager {
     let schedule = this.store.getMonthSchedule(yearMonthKey) || this.getEmptyMonthSchedule(this.currentYear, this.currentMonth);
     if (!schedule.days) schedule.days = {};
 
-    const newSlots = this.collectSlotsFromEditModal();
-    const dayNumber = parseInt(dateKey.split('-')[2], 10);
-    const dateObj = new Date(this.currentYear, this.currentMonth - 1, dayNumber);
-
-    schedule.days[dateKey] = {
-      dayNumber: dayNumber,
-      dayOfWeek: dateObj.getDay(),
-      slots: newSlots
-    };
+    const { dayObj } = this.buildReconciledDraftDayFromModal(dateKey);
+    schedule.days[dateKey] = dayObj;
 
     this.store.saveMonthSchedule(yearMonthKey, schedule);
     window.app?.closeModal('modal-edit-slot');
@@ -5089,7 +5559,27 @@ class CalendarManager {
     const schedule = this.store.getMonthSchedule(yearMonthKey);
     if (!schedule || !schedule.days || !schedule.days[dateKey]) return;
 
-    schedule.days[dateKey].slots = [{ workers: [] }, { workers: [] }, { workers: [] }];
+    const prevDay = schedule.days[dateKey];
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const clearedDay = {
+      dayNumber: d,
+      dayOfWeek: new Date(y, m - 1, d).getDay(),
+      slots: [{ workers: [] }, { workers: [] }, { workers: [] }]
+    };
+
+    if (window.L2ScheduleRules?.reconcileDayObj) {
+      const res = window.L2ScheduleRules.reconcileDayObj(
+        clearedDay,
+        dateKey,
+        this.store.getEmployees() || [],
+        this.store,
+        { previousDayObj: prevDay, isManualEdit: true }
+      );
+      schedule.days[dateKey] = res.dayObj;
+    } else {
+      schedule.days[dateKey] = clearedDay;
+    }
+
     this.store.saveMonthSchedule(yearMonthKey, schedule);
     window.app?.closeModal('modal-edit-slot');
     this.render();

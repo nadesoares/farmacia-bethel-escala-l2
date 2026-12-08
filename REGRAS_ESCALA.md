@@ -10,7 +10,7 @@ Este documento descreve as regras oficiais do regime exclusivo **5x2** da **Loja
   - **Experientes**: Natália e Salete.
 - **Duplas Preferenciais**: `Lívia + Natália` (Dupla A) e `Matheus + Salete` (Dupla B).
 - **Duplas Alternativas Permitidas**: `Lívia + Salete` e `Matheus + Natália` (sempre combinando **1 novato + 1 experiente**).
-- **Plantonista (Carlos)**: atua somente nos dias e períodos efetivamente lançados pelo administrador (sexta, sábado e/ou domingo, integral ou parcial). Plantão parcial cobre apenas o período lançado.
+- **Plantonista (identificado pela função, independente do nome)**: de **Sexta a Domingo**, quando houver **menos de 3 fixos trabalhando** na data, o plantonista disponível entra automaticamente no **Intermediário (`07h–11h` e `16h–20h`, intervalo `11h–16h`)**. Com `3` ou mais fixos, não entra automaticamente. De Segunda a Quinta nunca entra automaticamente. Retiradas e ajustes manuais por data são preservados.
 - **Sexo obrigatório no cadastro**: escolha explícita de `Masculino` ou `Feminino` validada ao salvar (cadastros antigos pendentes não sofrem inferência pelo nome e mantêm domingos alternados enquanto pendentes).
 
 ---
@@ -55,5 +55,5 @@ Ordem: **Abertura / Intermediário / Fechamento** (descontando folgas e férias)
 
 ## 6. Avisos Informativos (Admin)
 - **Aviso A — Domingos Consecutivos**: avisa já no 2º domingo seguido (cruzando meses) e informa quando excede o limite individual (`F` / pendente: domingos alternados; `M`: pelo menos 1 folga a cada 3 domingos).
-- **Aviso B — Menos de 2 Folgas na Semana**: avisa se restar `0` ou `1` folga entre Segunda e Domingo (considerando férias para evitar falso alerta).
+- **Aviso B — Menos de 2 Folgas na Semana**: conta apenas folgas explicitamente registradas (diferenciando dia trabalhado, folga explícita, férias, dia gerado sem atribuição e parte da semana ainda não gerada).
 - **Aviso C — Mais de 40h na Semana**: soma em minutos descontando intervalos; `40h00` não avisa, `40h01+` dispara aviso (Carlos permanece no regime de plantões).
