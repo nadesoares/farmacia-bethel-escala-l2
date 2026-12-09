@@ -295,6 +295,293 @@ const L2ScheduleRules = {
     return `${periodsText}${breakText} (${netLabel})${partialTag}`;
   },
 
+  DEFAULT_OPERATING_HOURS: { start: '07:00', end: '22:00' },
+
+  formatMinutesToHHMM(totalMinutes) {
+    if (totalMinutes === null || totalMinutes === undefined || !Number.isFinite(totalMinutes)) return '';
+    const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)));
+    const h = Math.floor(clamped / 60);
+    const m = clamped % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  },
+
+  normalizeTimeHHMM(timeStr) {
+    const mins = this.parseTimeToMinutes(timeStr);
+    if (mins === null) return null;
+    return this.formatMinutesToHHMM(mins);
+  },
+
+  getOperatingHoursForDay(dayData, dateKey) {
+    const custom = dayData?.operatingHours || dayData?.storeHours || null;
+    const startStr = this.normalizeTimeHHMM(custom?.start) || this.DEFAULT_OPERATING_HOURS.start;
+    const endStr = this.normalizeTimeHHMM(custom?.end) || this.DEFAULT_OPERATING_HOURS.end;
+    const startMin = this.parseTimeToMinutes(startStr);
+    const endMin = this.parseTimeToMinutes(endStr);
+    if (startMin !== null && endMin !== null && endMin > startMin) {
+      return { start: startStr, end: endStr, startMin, endMin };
+    }
+    return {
+      start: this.DEFAULT_OPERATING_HOURS.start,
+      end: this.DEFAULT_OPERATING_HOURS.end,
+      startMin: 7 * 60,
+      endMin: 22 * 60
+    };
+  },
+
+  getEffectiveWorkerSchedule(worker, turnIndex = 0) {
+    if (!this.isWorkerWorking(worker)) {
+      return { isWorking: false, periods: [], breakStart: null, breakEnd: null, isBroken: false };
+    }
+    let periods = [];
+    let breakStart = worker.breakStart ? this.normalizeTimeHHMM(worker.breakStart) : null;
+    let breakEnd = worker.breakEnd ? this.normalizeTimeHHMM(worker.breakEnd) : null;
+
+    if (Array.isArray(worker.periods) && worker.periods.length > 0) {
+      periods = worker.periods
+        .map(p => ({ start: this.normalizeTimeHHMM(p?.start), end: this.normalizeTimeHHMM(p?.end) }))
+        .filter(p => p.start && p.end);
+    }
+
+    if (periods.length === 0) {
+      const def = this.getDefaultShiftSpec(turnIndex, 0, 1, false);
+      periods = def.periods.map(p => ({ start: p.start, end: p.end }));
+      breakStart = def.breakStart || null;
+      breakEnd = def.breakEnd || null;
+    }
+
+    const isBroken = periods.length >= 2;
+    if (isBroken) {
+      const e1 = this.parseTimeToMinutes(periods[0].end);
+      const s2 = this.parseTimeToMinutes(periods[1].start);
+      if (e1 !== null && s2 !== null && s2 > e1) {
+        breakStart = periods[0].end;
+        breakEnd = periods[1].start;
+      } else {
+        breakStart = null;
+        breakEnd = null;
+      }
+    }
+
+    return { isWorking: true, periods, breakStart, breakEnd, isBroken };
+  },
+
+  getWorkerActiveSegments(worker, turnIndex = 0) {
+    const eff = this.getEffectiveWorkerSchedule(worker, turnIndex);
+    if (!eff.isWorking || eff.periods.length === 0) return [];
+
+    const segments = [];
+    if (eff.periods.length === 1) {
+      const s = this.parseTimeToMinutes(eff.periods[0].start);
+      const e = this.parseTimeToMinutes(eff.periods[0].end);
+      if (s === null || e === null || e <= s) return [];
+
+      const bs = eff.breakStart ? this.parseTimeToMinutes(eff.breakStart) : null;
+      const be = eff.breakEnd ? this.parseTimeToMinutes(eff.breakEnd) : null;
+
+      if (bs !== null && be !== null && be > bs) {
+        const clampedBs = Math.max(s, Math.min(e, bs));
+        const clampedBe = Math.max(s, Math.min(e, be));
+        if (clampedBs > s) segments.push({ start: s, end: clampedBs });
+        if (e > clampedBe) segments.push({ start: clampedBe, end: e });
+      } else {
+        segments.push({ start: s, end: e });
+      }
+    } else {
+      eff.periods.forEach(p => {
+        const s = this.parseTimeToMinutes(p.start);
+        const e = this.parseTimeToMinutes(p.end);
+        if (s !== null && e !== null && e > s) {
+          segments.push({ start: s, end: e });
+        }
+      });
+    }
+    return segments;
+  },
+
+  /**
+   * Valida horários livres por funcionário:
+   * - Ordem cronológica obrigatória (entrada < saída, início < fim).
+   * - No modo Contínuo: intervalo opcional, mas se preenchido deve ter início < retorno e ficar dentro do expediente.
+   * - No modo 2 Períodos (turno quebrado): aceita períodos consecutivos (p1End === p2Start sem sobreposição nem lacuna)
+   *   e bloqueia sobreposição ou inversão (p2Start < p1End).
+   */
+  validateWorkerTimes({ employeeName, isWorking, mode = 'CONTINUOUS', p1Start, p1End, p2Start, p2End, breakStart, breakEnd }) {
+    const errors = [];
+    if (!isWorking) return { valid: true, errors };
+
+    const label = employeeName || 'Colaborador';
+    const s1 = this.parseTimeToMinutes(p1Start);
+    const e1 = this.parseTimeToMinutes(p1End);
+
+    if (s1 === null || e1 === null) {
+      errors.push(`Informe entrada e saída válidas para ${label}.`);
+      return { valid: false, errors };
+    }
+    if (e1 <= s1) {
+      errors.push(`Horário inválido para ${label}: a entrada (${p1Start}) deve ser anterior à saída (${p1End}).`);
+      return { valid: false, errors };
+    }
+
+    if (mode === 'SPLIT') {
+      const hasP2Start = Boolean(p2Start && String(p2Start).trim());
+      const hasP2End = Boolean(p2End && String(p2End).trim());
+      if (hasP2Start !== hasP2End) {
+        errors.push(`Preencha início e fim do 2º período de ${label}, ou deixe ambos em branco.`);
+        return { valid: false, errors };
+      }
+      if (hasP2Start && hasP2End) {
+        const s2 = this.parseTimeToMinutes(p2Start);
+        const e2 = this.parseTimeToMinutes(p2End);
+        if (s2 === null || e2 === null) {
+          errors.push(`Informe horários válidos no 2º período de ${label}.`);
+          return { valid: false, errors };
+        }
+        if (e2 <= s2) {
+          errors.push(`2º período inválido para ${label}: o início (${p2Start}) deve ser anterior ao fim (${p2End}).`);
+          return { valid: false, errors };
+        }
+        // Períodos consecutivos (s2 === e1) são permitidos (sem sobreposição e sem lacuna).
+        // Apenas s2 < e1 caracteriza sobreposição ou fora de ordem!
+        if (s2 < e1) {
+          errors.push(`Os períodos de ${label} não podem se sobrepor nem ficar fora de ordem (1º período termina às ${this.formatMinutesToHHMM(e1)} e 2º começa às ${this.formatMinutesToHHMM(s2)}).`);
+          return { valid: false, errors };
+        }
+      }
+    } else {
+      const hasBs = Boolean(breakStart && String(breakStart).trim());
+      const hasBe = Boolean(breakEnd && String(breakEnd).trim());
+      if (hasBs !== hasBe) {
+        errors.push(`Preencha início e retorno do intervalo de ${label}, ou deixe ambos em branco.`);
+        return { valid: false, errors };
+      }
+      if (hasBs && hasBe) {
+        const bs = this.parseTimeToMinutes(breakStart);
+        const be = this.parseTimeToMinutes(breakEnd);
+        if (bs === null || be === null) {
+          errors.push(`Informe horários válidos para o intervalo de ${label}.`);
+          return { valid: false, errors };
+        }
+        if (be <= bs) {
+          errors.push(`Intervalo inválido para ${label}: o início (${breakStart}) deve ser anterior ao retorno (${breakEnd}).`);
+          return { valid: false, errors };
+        }
+        if (bs <= s1 || be >= e1) {
+          errors.push(`O intervalo de ${label} (${this.formatMinutesToHHMM(bs)}–${this.formatMinutesToHHMM(be)}) deve ficar dentro do expediente (${this.formatMinutesToHHMM(s1)}–${this.formatMinutesToHHMM(e1)}).`);
+          return { valid: false, errors };
+        }
+      }
+    }
+
+    return { valid: errors.length === 0, errors };
+  },
+
+  /**
+   * Analisa a cobertura efetiva da farmácia minuto a minuto no expediente da data (padrão 07:00 às 22:00).
+   * - Junta períodos ativos de todos os funcionários trabalhando (fixos + plantonistas).
+   * - Desconta intervalos, tempo entre períodos do turno quebrado, folgas e férias.
+   * - Troca no mesmo minuto (13:00 -> 13:00) é contínua (0 lacuna).
+   * - 13:00 -> 13:01 aponta lacuna exata "das 13:00 às 13:01".
+   */
+  analyzeDayCoverage(dayData, dateKey, isDayGenerated = true) {
+    const operatingHours = this.getOperatingHoursForDay(dayData, dateKey);
+    if (!isDayGenerated) {
+      return {
+        status: 'UNGENERATED',
+        operatingHours,
+        coveredSegments: [],
+        gaps: [],
+        message: null,
+        shortMessage: null
+      };
+    }
+
+    const openMin = operatingHours.startMin;
+    const closeMin = operatingHours.endMin;
+    const rawSegments = [];
+
+    if (dayData && Array.isArray(dayData.slots)) {
+      for (let t = 0; t < 3; t++) {
+        const s = dayData.slots[t];
+        const workers = Array.isArray(s) ? s : (Array.isArray(s?.workers) ? s.workers : []);
+        workers.forEach(w => {
+          if (!w || !w.employeeName || !this.isWorkerWorking(w)) return;
+          const segs = this.getWorkerActiveSegments(w, t);
+          segs.forEach(seg => {
+            const cs = Math.max(openMin, seg.start);
+            const ce = Math.min(closeMin, seg.end);
+            if (ce > cs) rawSegments.push({ start: cs, end: ce });
+          });
+        });
+      }
+    }
+
+    rawSegments.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    const merged = [];
+    for (const seg of rawSegments) {
+      if (merged.length === 0) {
+        merged.push({ start: seg.start, end: seg.end });
+      } else {
+        const last = merged[merged.length - 1];
+        if (seg.start <= last.end) {
+          last.end = Math.max(last.end, seg.end);
+        } else {
+          merged.push({ start: seg.start, end: seg.end });
+        }
+      }
+    }
+
+    const gaps = [];
+    let cursor = openMin;
+    for (const seg of merged) {
+      if (seg.start > cursor) {
+        gaps.push({
+          start: cursor,
+          end: seg.start,
+          startStr: this.formatMinutesToHHMM(cursor),
+          endStr: this.formatMinutesToHHMM(seg.start)
+        });
+      }
+      cursor = Math.max(cursor, seg.end);
+    }
+    if (cursor < closeMin) {
+      gaps.push({
+        start: cursor,
+        end: closeMin,
+        startStr: this.formatMinutesToHHMM(cursor),
+        endStr: this.formatMinutesToHHMM(closeMin)
+      });
+    }
+
+    if (gaps.length === 0) {
+      return {
+        status: 'COVERED',
+        operatingHours,
+        coveredSegments: merged,
+        gaps: [],
+        message: null,
+        shortMessage: null
+      };
+    }
+
+    const dt = this.parseIsoDate(dateKey);
+    const shortWeekdayNames = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    const dayName = shortWeekdayNames[dt.getDay()];
+    const brDate = this.formatDateBrShort(dateKey);
+    const gapPhrases = gaps.map(g => `das ${g.startStr} às ${g.endStr}`);
+    const joined = gapPhrases.length === 1
+      ? gapPhrases[0]
+      : `${gapPhrases.slice(0, -1).join(', ')} e ${gapPhrases[gapPhrases.length - 1]}`;
+
+    return {
+      status: 'GAPS',
+      operatingHours,
+      coveredSegments: merged,
+      gaps,
+      message: `${dayName}, ${brDate}: farmácia sem cobertura ${joined}.`,
+      shortMessage: `Sem cobertura ${joined}`
+    };
+  },
+
   recalculateDayIntervals(normalizedSlots) {
     if (!Array.isArray(normalizedSlots) || normalizedSlots.length < 3) return normalizedSlots;
 
@@ -318,9 +605,17 @@ const L2ScheduleRules = {
         if (w.customTime || w.isPartialPlantao) {
           if (Array.isArray(w.periods) && w.periods.length > 0) {
             if (w.periods.length === 2) {
-              w.breakStart = w.periods[0].end;
-              w.breakEnd = w.periods[1].start;
-              w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
+              const e1Min = this.parseTimeToMinutes(w.periods[0].end);
+              const s2Min = this.parseTimeToMinutes(w.periods[1].start);
+              if (e1Min !== null && s2Min !== null && s2Min > e1Min) {
+                w.breakStart = w.periods[0].end;
+                w.breakEnd = w.periods[1].start;
+                w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
+              } else {
+                w.breakStart = null;
+                w.breakEnd = null;
+                w.breakLabel = 'Sem intervalo';
+              }
             } else if (w.breakStart && w.breakEnd) {
               w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
             } else {
@@ -1517,7 +1812,7 @@ class L2ScheduleValidator {
     };
   }
 
-  evaluate({ allSchedules, targetYearMonth = null, targetDateKeys = null, employees = null }) {
+  evaluate({ allSchedules, targetYearMonth = null, targetDateKeys = null, employees = null, explicitDraftDateKeys = null }) {
     const warnings = [];
     const schedulesMap = allSchedules || (this.store?.getAllSchedules ? this.store.getAllSchedules() : {});
     const allEmps = Array.isArray(employees) ? employees : (this.store?.getEmployees ? this.store.getEmployees() : []);
@@ -1824,6 +2119,35 @@ class L2ScheduleValidator {
           workingFixedCount,
           wasManualRemoval,
           message: `Necessidade de reforço em ${dayName}, ${brDate}: apenas ${workingFixedCount} fixo(s) trabalhando (${detail}).`
+        });
+      }
+    });
+
+    // =========================================================================
+    // AVISO D — FARMÁCIA SEM COBERTURA NO EXPEDIENTE (07:00 às 22:00 ou horário da data)
+    // Conta fixos e plantonistas efetivamente trabalhando, descontando intervalos,
+    // tempo entre períodos do turno quebrado, folgas e férias.
+    // =========================================================================
+    const explicitDraftSet = new Set(Array.isArray(explicitDraftDateKeys) ? explicitDraftDateKeys : []);
+    inspectDateKeys.forEach(dk => {
+      const ym = dk.slice(0, 7);
+      if (ym < L2ScheduleRules.EFFECTIVE_FROM) return;
+      const monthGenerated = this.hasScheduleDataForMonth(schedulesMap, ym);
+      const isDraft = explicitDraftSet.has(dk);
+      if (!monthGenerated && !isDraft) return;
+
+      const dayData = this.getDayFromSchedulesMap(schedulesMap, dk);
+      if (!dayData && !isDraft) return;
+
+      const cov = L2ScheduleRules.analyzeDayCoverage(dayData, dk, true);
+      if (cov.gaps.length > 0) {
+        warnings.push({
+          code: 'PHARMACY_NO_COVERAGE',
+          severity: 'error',
+          dateKey: dk,
+          gaps: cov.gaps,
+          operatingHours: cov.operatingHours,
+          message: cov.message
         });
       }
     });

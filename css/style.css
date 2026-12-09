@@ -2799,3 +2799,492 @@ body.is-admin .calendar-day-cell.has-copied-active .day-cell-actions {
   background: #fff1f2 !important;
   box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.16);
 }
+
+
+/* === ABA DETALHADO (SEMANAL) & HORÁRIOS LIVRES — L2 === */
+.schedule-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 0.28rem;
+  border-radius: 12px;
+  margin-bottom: 0.85rem;
+}
+
+.view-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  padding: 0.48rem 1rem;
+  border-radius: 9px;
+  cursor: pointer;
+  min-height: 38px;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.view-tab-btn:hover {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.view-tab-btn.active {
+  background: #ffffff;
+  color: #047857;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+
+.detailed-week-view {
+  width: 100%;
+}
+
+.detailed-week-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+  padding: 0.6rem 0.75rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.detailed-week-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: nowrap;
+}
+
+.detailed-week-range-label {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.01em;
+  text-align: center;
+}
+
+.detailed-week-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.btn-current-week-away {
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+
+.detailed-mobile-hint {
+  display: none;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #475569;
+  margin: -0.25rem 0 0.55rem;
+  padding: 0.25rem 0.5rem;
+  background: #f1f5f9;
+  border-radius: 8px;
+  text-align: center;
+}
+
+.detailed-week-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 0.35rem;
+}
+
+.detailed-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.detailed-day-card {
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0.55rem;
+  min-height: 230px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+body.is-admin .detailed-day-card {
+  cursor: pointer;
+}
+
+body.is-admin .detailed-day-card:hover {
+  border-color: #94a3b8;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+}
+
+.detailed-day-card.is-weekend {
+  background: #fffafb;
+  border-color: #fecdd3;
+}
+
+.detailed-day-card.is-today {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+}
+
+.detailed-day-card.has-coverage-gap {
+  border-color: #f43f5e;
+}
+
+.detailed-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.5rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.detailed-day-card.is-weekend .detailed-day-header {
+  border-bottom-color: #ffe4e6;
+}
+
+.detailed-day-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.detailed-weekday-name {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #475569;
+}
+
+.detailed-day-card.is-weekend .detailed-weekday-name {
+  color: #be123c;
+}
+
+.detailed-date-num {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.detailed-day-card.is-weekend .detailed-date-num {
+  color: #9f1239;
+}
+
+.detailed-day-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex-shrink: 0;
+}
+
+.detailed-today-pill {
+  font-size: 0.64rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+  padding: 0.1rem 0.38rem;
+  border-radius: 999px;
+}
+
+.detailed-edit-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+}
+
+.detailed-edit-hint svg {
+  width: 13px;
+  height: 13px;
+}
+
+.detailed-day-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  flex: 1 1 auto;
+}
+
+.detailed-worker-card {
+  border-radius: 8px;
+  padding: 0.42rem 0.5rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.detailed-worker-card.is-working-card {
+  border-left-width: 3px;
+}
+
+.detailed-worker-card.turn-accent-0 {
+  border-left-color: #0ea5e9;
+  background: #f8fbff;
+}
+
+.detailed-worker-card.turn-accent-1 {
+  border-left-color: #8b5cf6;
+  background: #faf8ff;
+}
+
+.detailed-worker-card.turn-accent-2 {
+  border-left-color: #f59e0b;
+  background: #fffcf5;
+}
+
+.detailed-worker-name {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.22;
+  word-break: break-word;
+}
+
+.detailed-worker-name.is-weekend-name {
+  color: #b91c1c;
+}
+
+.detailed-worker-time {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.28;
+  font-variant-numeric: tabular-nums;
+}
+
+.detailed-worker-break {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #475569;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.detailed-worker-card.is-day-off-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  padding: 0.32rem 0.48rem;
+}
+
+.detailed-worker-card.is-vacation-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  background: #fff1f2;
+  border-color: #fecdd3;
+  padding: 0.32rem 0.48rem;
+}
+
+.detailed-status-name {
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.8px;
+}
+
+.detailed-status-name.color-green {
+  color: #15803d;
+}
+
+.detailed-status-name.color-red {
+  color: #be123c;
+}
+
+.detailed-status-tag {
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 0.1rem 0.36rem;
+  border-radius: 6px;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.detailed-status-tag.tag-off {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.detailed-status-tag.tag-vac {
+  background: #ffe4e6;
+  color: #9f1239;
+}
+
+.detailed-ungenerated,
+.detailed-empty-day {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  padding: 0.85rem 0.5rem;
+  line-height: 1.35;
+}
+
+.detailed-coverage-alert {
+  margin-top: 0.5rem;
+  padding: 0.42rem 0.48rem;
+  border-radius: 8px;
+  background: #fff1f2;
+  border: 1px solid #fda4af;
+  color: #9f1239;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.32;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.32rem;
+}
+
+.detailed-coverage-icon {
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+
+/* Seletor Contínuo / 2 Períodos no Modal de Edição */
+.worker-time-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  width: 100%;
+  margin-bottom: 0.25rem;
+}
+
+.time-mode-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #475569;
+}
+
+.time-mode-toggle {
+  display: inline-flex;
+  background: #e2e8f0;
+  padding: 2px;
+  border-radius: 7px;
+  gap: 2px;
+}
+
+.btn-time-mode {
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-family: inherit;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.22rem 0.55rem;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.btn-time-mode.active {
+  background: #ffffff;
+  color: #047857;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+@media (max-width: 1120px) {
+  .detailed-mobile-hint {
+    display: block;
+  }
+
+  .detailed-week-scroll {
+    scroll-snap-type: x proximity;
+  }
+
+  .detailed-week-grid {
+    grid-template-columns: repeat(7, minmax(215px, 215px));
+    width: max-content;
+    gap: 0.6rem;
+  }
+
+  .detailed-day-card {
+    scroll-snap-align: start;
+    min-height: 240px;
+  }
+}
+
+@media (max-width: 640px) {
+  .schedule-view-tabs {
+    width: 100%;
+  }
+
+  .view-tab-btn {
+    flex: 1 1 50%;
+    justify-content: center;
+    min-height: 42px;
+  }
+
+  .detailed-week-toolbar {
+    justify-content: center;
+    padding: 0.55rem;
+  }
+
+  .detailed-week-nav-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .detailed-week-range-label {
+    font-size: 0.9rem;
+    line-height: 1.25;
+  }
+
+  .detailed-week-actions-group {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .detailed-week-actions-group .btn-today-pill {
+    min-height: 40px;
+    padding: 0.45rem 0.95rem;
+  }
+
+  .detailed-week-grid {
+    grid-template-columns: repeat(7, minmax(222px, 222px));
+  }
+
+  .detailed-worker-name {
+    font-size: 0.84rem;
+  }
+
+  .detailed-worker-time {
+    font-size: 0.8rem;
+  }
+
+  .detailed-worker-break {
+    font-size: 0.73rem;
+  }
+}

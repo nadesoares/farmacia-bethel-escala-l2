@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=13.2">
+  <link rel="stylesheet" href="css/style.css?v=13.3">
   <link rel="stylesheet" href="css/print.css?v=10.0" media="print">
 </head>
 <body>
@@ -184,6 +184,18 @@
 
     <!-- CALENDAR BOARD CONTAINER -->
     <div class="calendar-card">
+      <!-- SELETOR DE ABAS: CALENDÁRIO MENSAL | DETALHADO SEMANAL (L2) -->
+      <div id="schedule-view-tabs" class="schedule-view-tabs no-print" role="tablist" aria-label="Modo de visualização da escala">
+        <button type="button" id="tab-view-calendar" class="view-tab-btn active" role="tab" aria-selected="true" data-view="calendar">
+          <i data-lucide="calendar-days" class="icon-sm"></i>
+          <span>Calendário</span>
+        </button>
+        <button type="button" id="tab-view-detailed" class="view-tab-btn" role="tab" aria-selected="false" data-view="detailed">
+          <i data-lucide="clock" class="icon-sm"></i>
+          <span>Detalhado</span>
+        </button>
+      </div>
+
       <div id="printable-calendar" class="printable-calendar">
         
         <!-- FLOATING COPY/PASTE STATUS BAR -->
@@ -257,6 +269,37 @@
           </div>
           <div id="calendar-vacations-container" class="calendar-vacations-container">
             <!-- Renderizado dinamicamente -->
+          </div>
+        </div>
+      </div>
+
+      <!-- ABA DETALHADO: 1 SEMANA POR VEZ COM NOMES E HORÁRIOS DENTRO DE CADA DIA -->
+      <div id="detailed-week-view" class="detailed-week-view hidden">
+        <div id="detailed-week-toolbar" class="detailed-week-toolbar no-print">
+          <div class="detailed-week-nav-group">
+            <button type="button" id="btn-prev-week" class="nav-arrow-btn" title="Semana Anterior" aria-label="Semana Anterior">
+              <i data-lucide="chevron-left"></i>
+            </button>
+            <h2 id="detailed-week-range-label" class="detailed-week-range-label">Semana Atual</h2>
+            <button type="button" id="btn-next-week" class="nav-arrow-btn" title="Próxima Semana" aria-label="Próxima Semana">
+              <i data-lucide="chevron-right"></i>
+            </button>
+          </div>
+          <div class="detailed-week-actions-group">
+            <button type="button" id="btn-current-week" class="btn-today-pill" title="Voltar para a semana atual">
+              <i data-lucide="calendar-check" class="icon-sm"></i>
+              <span>Semana atual</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="detailed-mobile-hint no-print">
+          📱 Deslize para o lado para ver todos os dias da semana
+        </div>
+
+        <div id="detailed-week-scroll" class="detailed-week-scroll">
+          <div id="detailed-week-grid" class="detailed-week-grid" role="region" aria-label="Escala semanal detalhada">
+            <!-- Renderizado dinamicamente por CalendarManager.renderDetailedWeekView() -->
           </div>
         </div>
       </div>
@@ -2045,6 +2088,293 @@ const L2ScheduleRules = {
     return `${periodsText}${breakText} (${netLabel})${partialTag}`;
   },
 
+  DEFAULT_OPERATING_HOURS: { start: '07:00', end: '22:00' },
+
+  formatMinutesToHHMM(totalMinutes) {
+    if (totalMinutes === null || totalMinutes === undefined || !Number.isFinite(totalMinutes)) return '';
+    const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)));
+    const h = Math.floor(clamped / 60);
+    const m = clamped % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  },
+
+  normalizeTimeHHMM(timeStr) {
+    const mins = this.parseTimeToMinutes(timeStr);
+    if (mins === null) return null;
+    return this.formatMinutesToHHMM(mins);
+  },
+
+  getOperatingHoursForDay(dayData, dateKey) {
+    const custom = dayData?.operatingHours || dayData?.storeHours || null;
+    const startStr = this.normalizeTimeHHMM(custom?.start) || this.DEFAULT_OPERATING_HOURS.start;
+    const endStr = this.normalizeTimeHHMM(custom?.end) || this.DEFAULT_OPERATING_HOURS.end;
+    const startMin = this.parseTimeToMinutes(startStr);
+    const endMin = this.parseTimeToMinutes(endStr);
+    if (startMin !== null && endMin !== null && endMin > startMin) {
+      return { start: startStr, end: endStr, startMin, endMin };
+    }
+    return {
+      start: this.DEFAULT_OPERATING_HOURS.start,
+      end: this.DEFAULT_OPERATING_HOURS.end,
+      startMin: 7 * 60,
+      endMin: 22 * 60
+    };
+  },
+
+  getEffectiveWorkerSchedule(worker, turnIndex = 0) {
+    if (!this.isWorkerWorking(worker)) {
+      return { isWorking: false, periods: [], breakStart: null, breakEnd: null, isBroken: false };
+    }
+    let periods = [];
+    let breakStart = worker.breakStart ? this.normalizeTimeHHMM(worker.breakStart) : null;
+    let breakEnd = worker.breakEnd ? this.normalizeTimeHHMM(worker.breakEnd) : null;
+
+    if (Array.isArray(worker.periods) && worker.periods.length > 0) {
+      periods = worker.periods
+        .map(p => ({ start: this.normalizeTimeHHMM(p?.start), end: this.normalizeTimeHHMM(p?.end) }))
+        .filter(p => p.start && p.end);
+    }
+
+    if (periods.length === 0) {
+      const def = this.getDefaultShiftSpec(turnIndex, 0, 1, false);
+      periods = def.periods.map(p => ({ start: p.start, end: p.end }));
+      breakStart = def.breakStart || null;
+      breakEnd = def.breakEnd || null;
+    }
+
+    const isBroken = periods.length >= 2;
+    if (isBroken) {
+      const e1 = this.parseTimeToMinutes(periods[0].end);
+      const s2 = this.parseTimeToMinutes(periods[1].start);
+      if (e1 !== null && s2 !== null && s2 > e1) {
+        breakStart = periods[0].end;
+        breakEnd = periods[1].start;
+      } else {
+        breakStart = null;
+        breakEnd = null;
+      }
+    }
+
+    return { isWorking: true, periods, breakStart, breakEnd, isBroken };
+  },
+
+  getWorkerActiveSegments(worker, turnIndex = 0) {
+    const eff = this.getEffectiveWorkerSchedule(worker, turnIndex);
+    if (!eff.isWorking || eff.periods.length === 0) return [];
+
+    const segments = [];
+    if (eff.periods.length === 1) {
+      const s = this.parseTimeToMinutes(eff.periods[0].start);
+      const e = this.parseTimeToMinutes(eff.periods[0].end);
+      if (s === null || e === null || e <= s) return [];
+
+      const bs = eff.breakStart ? this.parseTimeToMinutes(eff.breakStart) : null;
+      const be = eff.breakEnd ? this.parseTimeToMinutes(eff.breakEnd) : null;
+
+      if (bs !== null && be !== null && be > bs) {
+        const clampedBs = Math.max(s, Math.min(e, bs));
+        const clampedBe = Math.max(s, Math.min(e, be));
+        if (clampedBs > s) segments.push({ start: s, end: clampedBs });
+        if (e > clampedBe) segments.push({ start: clampedBe, end: e });
+      } else {
+        segments.push({ start: s, end: e });
+      }
+    } else {
+      eff.periods.forEach(p => {
+        const s = this.parseTimeToMinutes(p.start);
+        const e = this.parseTimeToMinutes(p.end);
+        if (s !== null && e !== null && e > s) {
+          segments.push({ start: s, end: e });
+        }
+      });
+    }
+    return segments;
+  },
+
+  /**
+   * Valida horários livres por funcionário:
+   * - Ordem cronológica obrigatória (entrada < saída, início < fim).
+   * - No modo Contínuo: intervalo opcional, mas se preenchido deve ter início < retorno e ficar dentro do expediente.
+   * - No modo 2 Períodos (turno quebrado): aceita períodos consecutivos (p1End === p2Start sem sobreposição nem lacuna)
+   *   e bloqueia sobreposição ou inversão (p2Start < p1End).
+   */
+  validateWorkerTimes({ employeeName, isWorking, mode = 'CONTINUOUS', p1Start, p1End, p2Start, p2End, breakStart, breakEnd }) {
+    const errors = [];
+    if (!isWorking) return { valid: true, errors };
+
+    const label = employeeName || 'Colaborador';
+    const s1 = this.parseTimeToMinutes(p1Start);
+    const e1 = this.parseTimeToMinutes(p1End);
+
+    if (s1 === null || e1 === null) {
+      errors.push(`Informe entrada e saída válidas para ${label}.`);
+      return { valid: false, errors };
+    }
+    if (e1 <= s1) {
+      errors.push(`Horário inválido para ${label}: a entrada (${p1Start}) deve ser anterior à saída (${p1End}).`);
+      return { valid: false, errors };
+    }
+
+    if (mode === 'SPLIT') {
+      const hasP2Start = Boolean(p2Start && String(p2Start).trim());
+      const hasP2End = Boolean(p2End && String(p2End).trim());
+      if (hasP2Start !== hasP2End) {
+        errors.push(`Preencha início e fim do 2º período de ${label}, ou deixe ambos em branco.`);
+        return { valid: false, errors };
+      }
+      if (hasP2Start && hasP2End) {
+        const s2 = this.parseTimeToMinutes(p2Start);
+        const e2 = this.parseTimeToMinutes(p2End);
+        if (s2 === null || e2 === null) {
+          errors.push(`Informe horários válidos no 2º período de ${label}.`);
+          return { valid: false, errors };
+        }
+        if (e2 <= s2) {
+          errors.push(`2º período inválido para ${label}: o início (${p2Start}) deve ser anterior ao fim (${p2End}).`);
+          return { valid: false, errors };
+        }
+        // Períodos consecutivos (s2 === e1) são permitidos (sem sobreposição e sem lacuna).
+        // Apenas s2 < e1 caracteriza sobreposição ou fora de ordem!
+        if (s2 < e1) {
+          errors.push(`Os períodos de ${label} não podem se sobrepor nem ficar fora de ordem (1º período termina às ${this.formatMinutesToHHMM(e1)} e 2º começa às ${this.formatMinutesToHHMM(s2)}).`);
+          return { valid: false, errors };
+        }
+      }
+    } else {
+      const hasBs = Boolean(breakStart && String(breakStart).trim());
+      const hasBe = Boolean(breakEnd && String(breakEnd).trim());
+      if (hasBs !== hasBe) {
+        errors.push(`Preencha início e retorno do intervalo de ${label}, ou deixe ambos em branco.`);
+        return { valid: false, errors };
+      }
+      if (hasBs && hasBe) {
+        const bs = this.parseTimeToMinutes(breakStart);
+        const be = this.parseTimeToMinutes(breakEnd);
+        if (bs === null || be === null) {
+          errors.push(`Informe horários válidos para o intervalo de ${label}.`);
+          return { valid: false, errors };
+        }
+        if (be <= bs) {
+          errors.push(`Intervalo inválido para ${label}: o início (${breakStart}) deve ser anterior ao retorno (${breakEnd}).`);
+          return { valid: false, errors };
+        }
+        if (bs <= s1 || be >= e1) {
+          errors.push(`O intervalo de ${label} (${this.formatMinutesToHHMM(bs)}–${this.formatMinutesToHHMM(be)}) deve ficar dentro do expediente (${this.formatMinutesToHHMM(s1)}–${this.formatMinutesToHHMM(e1)}).`);
+          return { valid: false, errors };
+        }
+      }
+    }
+
+    return { valid: errors.length === 0, errors };
+  },
+
+  /**
+   * Analisa a cobertura efetiva da farmácia minuto a minuto no expediente da data (padrão 07:00 às 22:00).
+   * - Junta períodos ativos de todos os funcionários trabalhando (fixos + plantonistas).
+   * - Desconta intervalos, tempo entre períodos do turno quebrado, folgas e férias.
+   * - Troca no mesmo minuto (13:00 -> 13:00) é contínua (0 lacuna).
+   * - 13:00 -> 13:01 aponta lacuna exata "das 13:00 às 13:01".
+   */
+  analyzeDayCoverage(dayData, dateKey, isDayGenerated = true) {
+    const operatingHours = this.getOperatingHoursForDay(dayData, dateKey);
+    if (!isDayGenerated) {
+      return {
+        status: 'UNGENERATED',
+        operatingHours,
+        coveredSegments: [],
+        gaps: [],
+        message: null,
+        shortMessage: null
+      };
+    }
+
+    const openMin = operatingHours.startMin;
+    const closeMin = operatingHours.endMin;
+    const rawSegments = [];
+
+    if (dayData && Array.isArray(dayData.slots)) {
+      for (let t = 0; t < 3; t++) {
+        const s = dayData.slots[t];
+        const workers = Array.isArray(s) ? s : (Array.isArray(s?.workers) ? s.workers : []);
+        workers.forEach(w => {
+          if (!w || !w.employeeName || !this.isWorkerWorking(w)) return;
+          const segs = this.getWorkerActiveSegments(w, t);
+          segs.forEach(seg => {
+            const cs = Math.max(openMin, seg.start);
+            const ce = Math.min(closeMin, seg.end);
+            if (ce > cs) rawSegments.push({ start: cs, end: ce });
+          });
+        });
+      }
+    }
+
+    rawSegments.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    const merged = [];
+    for (const seg of rawSegments) {
+      if (merged.length === 0) {
+        merged.push({ start: seg.start, end: seg.end });
+      } else {
+        const last = merged[merged.length - 1];
+        if (seg.start <= last.end) {
+          last.end = Math.max(last.end, seg.end);
+        } else {
+          merged.push({ start: seg.start, end: seg.end });
+        }
+      }
+    }
+
+    const gaps = [];
+    let cursor = openMin;
+    for (const seg of merged) {
+      if (seg.start > cursor) {
+        gaps.push({
+          start: cursor,
+          end: seg.start,
+          startStr: this.formatMinutesToHHMM(cursor),
+          endStr: this.formatMinutesToHHMM(seg.start)
+        });
+      }
+      cursor = Math.max(cursor, seg.end);
+    }
+    if (cursor < closeMin) {
+      gaps.push({
+        start: cursor,
+        end: closeMin,
+        startStr: this.formatMinutesToHHMM(cursor),
+        endStr: this.formatMinutesToHHMM(closeMin)
+      });
+    }
+
+    if (gaps.length === 0) {
+      return {
+        status: 'COVERED',
+        operatingHours,
+        coveredSegments: merged,
+        gaps: [],
+        message: null,
+        shortMessage: null
+      };
+    }
+
+    const dt = this.parseIsoDate(dateKey);
+    const shortWeekdayNames = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    const dayName = shortWeekdayNames[dt.getDay()];
+    const brDate = this.formatDateBrShort(dateKey);
+    const gapPhrases = gaps.map(g => `das ${g.startStr} às ${g.endStr}`);
+    const joined = gapPhrases.length === 1
+      ? gapPhrases[0]
+      : `${gapPhrases.slice(0, -1).join(', ')} e ${gapPhrases[gapPhrases.length - 1]}`;
+
+    return {
+      status: 'GAPS',
+      operatingHours,
+      coveredSegments: merged,
+      gaps,
+      message: `${dayName}, ${brDate}: farmácia sem cobertura ${joined}.`,
+      shortMessage: `Sem cobertura ${joined}`
+    };
+  },
+
   recalculateDayIntervals(normalizedSlots) {
     if (!Array.isArray(normalizedSlots) || normalizedSlots.length < 3) return normalizedSlots;
 
@@ -2068,9 +2398,17 @@ const L2ScheduleRules = {
         if (w.customTime || w.isPartialPlantao) {
           if (Array.isArray(w.periods) && w.periods.length > 0) {
             if (w.periods.length === 2) {
-              w.breakStart = w.periods[0].end;
-              w.breakEnd = w.periods[1].start;
-              w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
+              const e1Min = this.parseTimeToMinutes(w.periods[0].end);
+              const s2Min = this.parseTimeToMinutes(w.periods[1].start);
+              if (e1Min !== null && s2Min !== null && s2Min > e1Min) {
+                w.breakStart = w.periods[0].end;
+                w.breakEnd = w.periods[1].start;
+                w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
+              } else {
+                w.breakStart = null;
+                w.breakEnd = null;
+                w.breakLabel = 'Sem intervalo';
+              }
             } else if (w.breakStart && w.breakEnd) {
               w.breakLabel = `Intervalo ${this.formatShortTime(w.breakStart)}–${this.formatShortTime(w.breakEnd)}`;
             } else {
@@ -3267,7 +3605,7 @@ class L2ScheduleValidator {
     };
   }
 
-  evaluate({ allSchedules, targetYearMonth = null, targetDateKeys = null, employees = null }) {
+  evaluate({ allSchedules, targetYearMonth = null, targetDateKeys = null, employees = null, explicitDraftDateKeys = null }) {
     const warnings = [];
     const schedulesMap = allSchedules || (this.store?.getAllSchedules ? this.store.getAllSchedules() : {});
     const allEmps = Array.isArray(employees) ? employees : (this.store?.getEmployees ? this.store.getEmployees() : []);
@@ -3578,6 +3916,35 @@ class L2ScheduleValidator {
       }
     });
 
+    // =========================================================================
+    // AVISO D — FARMÁCIA SEM COBERTURA NO EXPEDIENTE (07:00 às 22:00 ou horário da data)
+    // Conta fixos e plantonistas efetivamente trabalhando, descontando intervalos,
+    // tempo entre períodos do turno quebrado, folgas e férias.
+    // =========================================================================
+    const explicitDraftSet = new Set(Array.isArray(explicitDraftDateKeys) ? explicitDraftDateKeys : []);
+    inspectDateKeys.forEach(dk => {
+      const ym = dk.slice(0, 7);
+      if (ym < L2ScheduleRules.EFFECTIVE_FROM) return;
+      const monthGenerated = this.hasScheduleDataForMonth(schedulesMap, ym);
+      const isDraft = explicitDraftSet.has(dk);
+      if (!monthGenerated && !isDraft) return;
+
+      const dayData = this.getDayFromSchedulesMap(schedulesMap, dk);
+      if (!dayData && !isDraft) return;
+
+      const cov = L2ScheduleRules.analyzeDayCoverage(dayData, dk, true);
+      if (cov.gaps.length > 0) {
+        warnings.push({
+          code: 'PHARMACY_NO_COVERAGE',
+          severity: 'error',
+          dateKey: dk,
+          gaps: cov.gaps,
+          operatingHours: cov.operatingHours,
+          message: cov.message
+        });
+      }
+    });
+
     return warnings;
   }
 }
@@ -3657,6 +4024,8 @@ class CalendarManager {
     const now = new Date();
     this.currentYear = now.getFullYear();
     this.currentMonth = now.getMonth() + 1;
+    this.activeView = 'calendar';
+    this.detailedAnchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     this.draggedWorker = null;
     this.hasJustDragged = false;
     this.init();
@@ -3944,6 +4313,13 @@ class CalendarManager {
     document.getElementById('btn-prev-month')?.addEventListener('click', () => this.changeMonth(-1));
     document.getElementById('btn-next-month')?.addEventListener('click', () => this.changeMonth(1));
     document.getElementById('btn-today')?.addEventListener('click', () => this.goToToday());
+
+    // Abas Calendário | Detalhado e navegação semanal (L2)
+    document.getElementById('tab-view-calendar')?.addEventListener('click', () => this.setActiveView('calendar'));
+    document.getElementById('tab-view-detailed')?.addEventListener('click', () => this.setActiveView('detailed'));
+    document.getElementById('btn-prev-week')?.addEventListener('click', () => this.changeDetailedWeek(-1));
+    document.getElementById('btn-next-week')?.addEventListener('click', () => this.changeDetailedWeek(1));
+    document.getElementById('btn-current-week')?.addEventListener('click', () => this.goToCurrentDetailedWeek());
     document.getElementById('cloud-sync-indicator')?.addEventListener('click', () => {
       window.syncManager?.pullFromCloud(false);
     });
@@ -4570,6 +4946,9 @@ class CalendarManager {
       else printableCal.classList.remove('admin-active');
     }
 
+    if (this.activeView === 'detailed') {
+      this.renderDetailedWeekView();
+    }
     this.renderAdminWarningsPanel();
     this.measureAndSyncMobileColumnWidths();
 
@@ -5110,7 +5489,7 @@ class CalendarManager {
     });
   }
 
-  applyAutoShiftColorOnMove(workerObj, dateKey, turnIndex) {
+  applyAutoShiftColorOnMove(workerObj, dateKey, turnIndex, sourceTurnIndex = null) {
     if (!workerObj || !dateKey) return;
     if (workerObj.isVacation) return;
     const [y, m, d] = dateKey.split('-').map(Number);
@@ -5118,23 +5497,28 @@ class CalendarManager {
     const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
 
     // Em 5x2, o 2º Turno é Intermediário (turno de trabalho real).
-    // Se o colaborador estava trabalhando (não era folga), ajusta apenas cor de dia útil vs fim de semana
-    // e recalcula horário padrão do turno destino (exceto se tiver horário customizado/plantão parcial).
+    // Se o colaborador estava trabalhando (não era folga), ajusta cor de dia útil vs fim de semana.
+    // Preserva customTime quando permanece no mesmo turno (ex.: troca entre datas); se mudar de turno, adota o padrão do turno destino (exceto plantão parcial).
     if (!workerObj.isDayOff && workerObj.color !== 'GREEN') {
       workerObj.color = isWeekend ? 'RED' : 'NORMAL';
-      if (!workerObj.isPartialPlantao) {
+      const changedTurn = (sourceTurnIndex !== null && sourceTurnIndex !== turnIndex);
+      if (changedTurn && !workerObj.isPartialPlantao) {
         delete workerObj.customTime;
       }
     }
   }
 
   moveOrSwapWorker(source, targetDateKey, targetTurnIndex, isGrouping = false, replaceWorkerIndex = -1) {
-    const yearMonthKey = this.getYearMonthKey();
-    let schedule = this.store.getMonthSchedule(yearMonthKey);
-    if (!schedule || !schedule.days) return;
+    const sourceYM = source.dateKey.slice(0, 7);
+    const targetYM = targetDateKey.slice(0, 7);
+    const sameMonth = (sourceYM === targetYM);
 
-    const sourceDay = schedule.days[source.dateKey];
-    const targetDay = schedule.days[targetDateKey];
+    let sourceSchedule = this.store.getMonthSchedule(sourceYM);
+    let targetSchedule = sameMonth ? sourceSchedule : this.store.getMonthSchedule(targetYM);
+    if (!sourceSchedule || !sourceSchedule.days || !targetSchedule || !targetSchedule.days) return;
+
+    const sourceDay = sourceSchedule.days[source.dateKey];
+    const targetDay = targetSchedule.days[targetDateKey];
     if (!sourceDay || !targetDay) return;
 
     if (source.dateKey === targetDateKey && source.turnIndex === targetTurnIndex) return;
@@ -5168,7 +5552,7 @@ class CalendarManager {
     const { movedWorker, targetWorker, draftSource, draftTarget, isSwap } = sim;
 
     // 2. Ajusta cores dia útil vs fim de semana (sem alterar folga/férias) e marca plantonista movido como manual
-    this.applyAutoShiftColorOnMove(movedWorker, targetDateKey, targetTurnIndex);
+    this.applyAutoShiftColorOnMove(movedWorker, targetDateKey, targetTurnIndex, source.turnIndex);
     const movedIsPlant = Boolean(movedWorker && (movedWorker.isPlantonista || window.L2ScheduleRules?.isPlantonistaByName(movedWorker.employeeName, allEmployees)));
     if (movedIsPlant) {
       movedWorker.isPlantonista = true;
@@ -5177,7 +5561,7 @@ class CalendarManager {
     }
 
     if (isSwap && targetWorker) {
-      this.applyAutoShiftColorOnMove(targetWorker, source.dateKey, source.turnIndex);
+      this.applyAutoShiftColorOnMove(targetWorker, source.dateKey, source.turnIndex, targetTurnIndex);
       const targetIsPlant = Boolean(targetWorker.isPlantonista || window.L2ScheduleRules?.isPlantonistaByName(targetWorker.employeeName, allEmployees));
       if (targetIsPlant) {
         targetWorker.isPlantonista = true;
@@ -5204,7 +5588,7 @@ class CalendarManager {
           forceManualRemovedNames: (movedIsPlant && source.dateKey !== targetDateKey) ? [movedWorker.employeeName] : undefined
         }
       );
-      schedule.days[source.dateKey] = srcRes.dayObj;
+      sourceSchedule.days[source.dateKey] = srcRes.dayObj;
 
       if (source.dateKey !== targetDateKey) {
         const dstRes = window.L2ScheduleRules.reconcileDayObj(
@@ -5214,7 +5598,7 @@ class CalendarManager {
           this.store,
           { isManualEdit: false, isAutoGeneration: false }
         );
-        schedule.days[targetDateKey] = dstRes.dayObj;
+        targetSchedule.days[targetDateKey] = dstRes.dayObj;
       }
     } else if (window.L2ScheduleRules) {
       window.L2ScheduleRules.recalculateDayIntervals(draftSource);
@@ -5223,13 +5607,16 @@ class CalendarManager {
       }
     }
 
-    this.store.saveMonthSchedule(yearMonthKey, schedule);
+    this.store.saveMonthSchedule(sourceYM, sourceSchedule);
+    if (!sameMonth) {
+      this.store.saveMonthSchedule(targetYM, targetSchedule);
+    }
     this.render();
 
     if (isSwap && targetWorker) {
       window.app?.showToast(`⇄ Substituído: ${movedWorker.employeeName} ⇄ ${targetWorker.employeeName}!`, 'success');
     } else {
-      const targetListLen = schedule.days[targetDateKey]?.slots?.[targetTurnIndex]?.workers?.length || 1;
+      const targetListLen = targetSchedule.days[targetDateKey]?.slots?.[targetTurnIndex]?.workers?.length || 1;
       const msg = targetListLen > 1
         ? `➕ ${movedWorker.employeeName} adicionado(a) ao ${targetTurnIndex + 1}º Turno!`
         : `${movedWorker.employeeName} movido(a) para o ${targetTurnIndex + 1}º Turno!`;
@@ -5294,7 +5681,6 @@ class CalendarManager {
       optionsHtml += `<option value="${emp.name}" ${emp.name === selectedEmp ? 'selected' : ''}>${emp.name}</option>`;
     });
 
-    const isExtra = container.children.length > 0;
     const rules = window.L2ScheduleRules;
     const defSpec = rules ? rules.getDefaultShiftSpec(turnIdx, container.children.length, container.children.length + 1, false) : null;
 
@@ -5302,17 +5688,25 @@ class CalendarManager {
       ? workerMeta.periods
       : (defSpec ? defSpec.periods : [{ start: '07:00', end: '16:00' }]);
 
+    const initialMode = (workerMeta && Array.isArray(workerMeta.periods) && workerMeta.periods.length > 0)
+      ? (workerMeta.periods.length >= 2 ? 'SPLIT' : 'CONTINUOUS')
+      : (turnIdx === 1 ? 'SPLIT' : 'CONTINUOUS');
+
     const p1Start = existingPeriods[0]?.start || '';
     const p1End = existingPeriods[0]?.end || '';
     const p2Start = existingPeriods[1]?.start || '';
     const p2End = existingPeriods[1]?.end || '';
-    const breakStart = (workerMeta && workerMeta.breakStart !== undefined) ? (workerMeta.breakStart || '') : (defSpec?.breakStart || '');
-    const breakEnd = (workerMeta && workerMeta.breakEnd !== undefined) ? (workerMeta.breakEnd || '') : (defSpec?.breakEnd || '');
+    const breakStart = (workerMeta && workerMeta.breakStart !== undefined)
+      ? (workerMeta.breakStart || '')
+      : (initialMode === 'CONTINUOUS' ? (defSpec?.breakStart || '') : '');
+    const breakEnd = (workerMeta && workerMeta.breakEnd !== undefined)
+      ? (workerMeta.breakEnd || '')
+      : (initialMode === 'CONTINUOUS' ? (defSpec?.breakEnd || '') : '');
     const isCustom = Boolean(workerMeta && (workerMeta.customTime || workerMeta.isPartialPlantao));
     const isOffOrVac = Boolean((workerMeta && (workerMeta.isDayOff || workerMeta.isVacation)) || selectedColor === 'GREEN');
-    const isInterm = (turnIdx === 1);
 
     rowEl.dataset.customTime = isCustom ? 'true' : 'false';
+    rowEl.dataset.timeMode = initialMode;
     rowEl.dataset.isVacation = (workerMeta && workerMeta.isVacation) ? 'true' : 'false';
     rowEl.dataset.autoPlantonista = (workerMeta && workerMeta.autoPlantonista) ? 'true' : 'false';
     rowEl.dataset.manualPlantonista = (workerMeta && workerMeta.manualPlantonista) ? 'true' : 'false';
@@ -5332,7 +5726,7 @@ class CalendarManager {
         </button>
       </div>
 
-      <!-- IDEIA 2: Atalhos rápidos de Plantão Parcial (exibido quando selecionar Plantonista, ex.: CARLOS) -->
+      <!-- Atalhos rápidos de Plantão Parcial (exibido quando selecionar Plantonista) -->
       <div class="plantao-quick-presets hidden">
         <span class="plantao-presets-label">⚡ Plantão rápido:</span>
         <button type="button" class="btn-plantao-preset" data-preset="morning">Manhã (07h–11h)</button>
@@ -5342,29 +5736,33 @@ class CalendarManager {
         <button type="button" class="btn-plantao-preset" data-preset="full">Turno Padrão</button>
       </div>
 
-      <!-- Horário & Intervalo do turno (padrão 5x2 preenchido automaticamente, editável quando necessário) -->
+      <!-- Horário livre com precisão de minutos e seletor Contínuo / 2 Períodos -->
       <div class="worker-time-editor ${(!selectedEmp || isOffOrVac) ? 'hidden' : ''}">
-        <div class="worker-time-group">
-          <span class="time-mini-label">${isInterm ? '1º Período:' : 'Horário:'}</span>
-          <input type="time" class="time-mini-input worker-p1-start" value="${p1Start}">
-          <span class="time-mini-sep">às</span>
-          <input type="time" class="time-mini-input worker-p1-end" value="${p1End}">
+        <div class="worker-time-mode-row">
+          <span class="time-mode-label">Formato:</span>
+          <div class="time-mode-toggle" role="group" aria-label="Formato do horário">
+            <button type="button" class="btn-time-mode ${initialMode === 'CONTINUOUS' ? 'active' : ''}" data-mode="CONTINUOUS">Contínuo</button>
+            <button type="button" class="btn-time-mode ${initialMode === 'SPLIT' ? 'active' : ''}" data-mode="SPLIT">2 Períodos</button>
+          </div>
         </div>
-        ${isInterm ? `
-        <div class="worker-time-group worker-p2-group">
+        <div class="worker-time-group worker-p1-group">
+          <span class="time-mini-label worker-p1-label">${initialMode === 'SPLIT' ? '1º Período:' : 'Entrada/Saída:'}</span>
+          <input type="time" step="60" class="time-mini-input worker-p1-start" value="${p1Start}" aria-label="Entrada">
+          <span class="time-mini-sep">às</span>
+          <input type="time" step="60" class="time-mini-input worker-p1-end" value="${p1End}" aria-label="Saída">
+        </div>
+        <div class="worker-time-group worker-break-group ${initialMode === 'SPLIT' ? 'hidden' : ''}">
+          <span class="time-mini-label">Intervalo:</span>
+          <input type="time" step="60" class="time-mini-input worker-break-start" value="${breakStart}" aria-label="Início do intervalo">
+          <span class="time-mini-sep">às</span>
+          <input type="time" step="60" class="time-mini-input worker-break-end" value="${breakEnd}" aria-label="Retorno do intervalo">
+        </div>
+        <div class="worker-time-group worker-p2-group ${initialMode === 'SPLIT' ? '' : 'hidden'}">
           <span class="time-mini-label">2º Período:</span>
-          <input type="time" class="time-mini-input worker-p2-start" value="${p2Start}">
+          <input type="time" step="60" class="time-mini-input worker-p2-start" value="${p2Start}" aria-label="Início do 2º período">
           <span class="time-mini-sep">às</span>
-          <input type="time" class="time-mini-input worker-p2-end" value="${p2End}">
+          <input type="time" step="60" class="time-mini-input worker-p2-end" value="${p2End}" aria-label="Fim do 2º período">
         </div>
-        ` : `
-        <div class="worker-time-group worker-break-group">
-          <span class="time-mini-label">${turnIdx === 0 ? 'Almoço:' : 'Janta:'}</span>
-          <input type="time" class="time-mini-input worker-break-start" value="${breakStart}">
-          <span class="time-mini-sep">às</span>
-          <input type="time" class="time-mini-input worker-break-end" value="${breakEnd}">
-        </div>
-        `}
       </div>
     `;
 
@@ -5372,6 +5770,20 @@ class CalendarManager {
     const colorSel = rowEl.querySelector('.worker-color-select');
     const timeBox = rowEl.querySelector('.worker-time-editor');
     const presetsBox = rowEl.querySelector('.plantao-quick-presets');
+
+    const applyModeUI = (mode) => {
+      const normalized = (mode === 'SPLIT') ? 'SPLIT' : 'CONTINUOUS';
+      rowEl.dataset.timeMode = normalized;
+      rowEl.querySelectorAll('.btn-time-mode').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === normalized);
+      });
+      const p1Label = rowEl.querySelector('.worker-p1-label');
+      const breakGroup = rowEl.querySelector('.worker-break-group');
+      const p2Group = rowEl.querySelector('.worker-p2-group');
+      if (p1Label) p1Label.textContent = normalized === 'SPLIT' ? '1º Período:' : 'Entrada/Saída:';
+      if (breakGroup) breakGroup.classList.toggle('hidden', normalized === 'SPLIT');
+      if (p2Group) p2Group.classList.toggle('hidden', normalized !== 'SPLIT');
+    };
 
     const syncRowVisibility = () => {
       const empName = nameSel?.value?.trim() || '';
@@ -5394,6 +5806,16 @@ class CalendarManager {
       });
       activeRows.forEach((r, idx) => {
         const spec = window.L2ScheduleRules.getDefaultShiftSpec(turnIdx, idx, activeRows.length, false);
+        const mode = (spec.periods && spec.periods.length >= 2) ? 'SPLIT' : 'CONTINUOUS';
+        r.dataset.timeMode = mode;
+        r.querySelectorAll('.btn-time-mode').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+        const p1Label = r.querySelector('.worker-p1-label');
+        const breakGroup = r.querySelector('.worker-break-group');
+        const p2Group = r.querySelector('.worker-p2-group');
+        if (p1Label) p1Label.textContent = mode === 'SPLIT' ? '1º Período:' : 'Entrada/Saída:';
+        if (breakGroup) breakGroup.classList.toggle('hidden', mode === 'SPLIT');
+        if (p2Group) p2Group.classList.toggle('hidden', mode !== 'SPLIT');
+
         const p1s = r.querySelector('.worker-p1-start');
         const p1e = r.querySelector('.worker-p1-end');
         const p2s = r.querySelector('.worker-p2-start');
@@ -5404,18 +5826,28 @@ class CalendarManager {
         if (p1e && spec.periods[0]) p1e.value = spec.periods[0].end;
         if (p2s) p2s.value = spec.periods[1]?.start || '';
         if (p2e) p2e.value = spec.periods[1]?.end || '';
-        if (bs) bs.value = spec.breakStart || '';
-        if (be) be.value = spec.breakEnd || '';
+        if (bs) bs.value = mode === 'CONTINUOUS' ? (spec.breakStart || '') : '';
+        if (be) be.value = mode === 'CONTINUOUS' ? (spec.breakEnd || '') : '';
       });
     };
+
+    rowEl.querySelectorAll('.btn-time-mode').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.mode;
+        if (rowEl.dataset.timeMode === nextMode) return;
+        rowEl.dataset.customTime = 'true';
+        applyModeUI(nextMode);
+        this.refreshEditModalLiveWarnings();
+      });
+    });
 
     nameSel?.addEventListener('change', () => {
       rowEl.dataset.isVacation = 'false';
       rowEl.dataset.autoPlantonista = 'false';
       const empObj = employees.find(e => e.name === nameSel.value);
-      // Se selecionou plantonista com horário parcial configurado no cadastro, pré-preenche
       if (empObj && window.L2ScheduleRules?.isPlantonista(empObj) && empObj.onCallStart && empObj.onCallEnd) {
         rowEl.dataset.customTime = 'true';
+        applyModeUI('CONTINUOUS');
         const p1s = rowEl.querySelector('.worker-p1-start');
         const p1e = rowEl.querySelector('.worker-p1-end');
         const p2s = rowEl.querySelector('.worker-p2-start');
@@ -5455,7 +5887,6 @@ class CalendarManager {
       });
     });
 
-    // Atalhos rápidos de Plantão Parcial (Ideia 2)
     rowEl.querySelectorAll('.btn-plantao-preset').forEach(btn => {
       btn.addEventListener('click', () => {
         const preset = btn.dataset.preset;
@@ -5467,10 +5898,10 @@ class CalendarManager {
         const be = rowEl.querySelector('.worker-break-end');
 
         const map = {
-          morning: { s: '07:00', e: '11:00', custom: true },
-          mid: { s: '11:00', e: '16:00', custom: true },
-          night: { s: '16:00', e: '20:00', custom: true },
-          close_partial: { s: '17:00', e: '22:00', custom: true }
+          morning: { s: '07:00', e: '11:00' },
+          mid: { s: '11:00', e: '16:00' },
+          night: { s: '16:00', e: '20:00' },
+          close_partial: { s: '17:00', e: '22:00' }
         };
 
         if (preset === 'full') {
@@ -5478,6 +5909,7 @@ class CalendarManager {
           syncDefaultTimesForShift();
         } else if (map[preset]) {
           rowEl.dataset.customTime = 'true';
+          applyModeUI('CONTINUOUS');
           if (p1s) p1s.value = map[preset].s;
           if (p1e) p1e.value = map[preset].e;
           if (p2s) p2s.value = '';
@@ -5532,6 +5964,7 @@ class CalendarManager {
         const isDayOff = (color === 'GREEN') && !isVacation;
         const empObj = employees.find(e => e.name === name);
         const isPlant = Boolean(empObj && window.L2ScheduleRules?.isPlantonista(empObj));
+        const timeMode = row.dataset.timeMode === 'SPLIT' ? 'SPLIT' : 'CONTINUOUS';
 
         const workerObj = {
           employeeName: name,
@@ -5558,16 +5991,23 @@ class CalendarManager {
 
           const periods = [];
           if (p1s && p1e) periods.push({ start: p1s, end: p1e });
-          if (p2s && p2e) periods.push({ start: p2s, end: p2e });
+          if (timeMode === 'SPLIT' && p2s && p2e) periods.push({ start: p2s, end: p2e });
 
           if (periods.length > 0) {
             workerObj.periods = periods;
-            if (periods.length === 1) {
-              workerObj.breakStart = bs || null;
-              workerObj.breakEnd = be || null;
+            if (timeMode === 'CONTINUOUS' || periods.length === 1) {
+              workerObj.breakStart = (timeMode === 'CONTINUOUS' && bs && be) ? bs : null;
+              workerObj.breakEnd = (timeMode === 'CONTINUOUS' && bs && be) ? be : null;
             } else {
-              workerObj.breakStart = periods[0].end;
-              workerObj.breakEnd = periods[1].start;
+              const e1 = window.L2ScheduleRules?.parseTimeToMinutes(periods[0].end);
+              const s2 = window.L2ScheduleRules?.parseTimeToMinutes(periods[1].start);
+              if (e1 !== null && s2 !== null && s2 > e1) {
+                workerObj.breakStart = periods[0].end;
+                workerObj.breakEnd = periods[1].start;
+              } else {
+                workerObj.breakStart = null;
+                workerObj.breakEnd = null;
+              }
             }
           }
 
@@ -5611,6 +6051,9 @@ class CalendarManager {
       dayOfWeek: dateObj.getDay(),
       slots: this.collectSlotsFromEditModal()
     };
+    if (previousDayObj?.operatingHours) {
+      rawDraftDay.operatingHours = JSON.parse(JSON.stringify(previousDayObj.operatingHours));
+    }
 
     if (window.L2ScheduleRules?.reconcileDayObj) {
       return window.L2ScheduleRules.reconcileDayObj(
@@ -5667,6 +6110,53 @@ class CalendarManager {
     return conflicts;
   }
 
+  validateModalTimeErrors(dateKey) {
+    const rules = window.L2ScheduleRules;
+    if (!rules || !rules.validateWorkerTimes) return [];
+    const errors = [];
+
+    for (let shiftNum = 1; shiftNum <= 3; shiftNum++) {
+      const container = document.getElementById(`shift-${shiftNum}-workers`);
+      const rows = container ? container.querySelectorAll('.shift-worker-row') : [];
+      rows.forEach(row => {
+        const name = row.querySelector('.worker-name-select')?.value?.trim();
+        if (!name) return;
+        const color = row.querySelector('.worker-color-select')?.value || 'NORMAL';
+        const isVac = row.dataset.isVacation === 'true';
+        const isOff = (color === 'GREEN') && !isVac;
+        if (isVac || isOff) return;
+
+        const mode = row.dataset.timeMode === 'SPLIT' ? 'SPLIT' : 'CONTINUOUS';
+        const res = rules.validateWorkerTimes({
+          employeeName: name,
+          isWorking: true,
+          mode,
+          p1Start: row.querySelector('.worker-p1-start')?.value || '',
+          p1End: row.querySelector('.worker-p1-end')?.value || '',
+          p2Start: row.querySelector('.worker-p2-start')?.value || '',
+          p2End: row.querySelector('.worker-p2-end')?.value || '',
+          breakStart: row.querySelector('.worker-break-start')?.value || '',
+          breakEnd: row.querySelector('.worker-break-end')?.value || ''
+        });
+
+        if (!res.valid) {
+          row.classList.add('row-duplicate-conflict');
+          res.errors.forEach(msg => {
+            errors.push({
+              code: 'INVALID_WORKER_TIME',
+              severity: 'error',
+              employeeName: name,
+              dateKey,
+              message: msg
+            });
+          });
+        }
+      });
+    }
+
+    return errors;
+  }
+
   buildWarningsHtml(warnings, titleText = 'Avisos da Escala (Informativos)', previewActions = [], blockingErrors = []) {
     const hasBlocking = Array.isArray(blockingErrors) && blockingErrors.length > 0;
     const hasWarnings = Array.isArray(warnings) && warnings.length > 0;
@@ -5675,6 +6165,8 @@ class CalendarManager {
 
     const iconByCode = {
       DUPLICATE_IN_DAY: '🚫',
+      INVALID_WORKER_TIME: '⛔',
+      PHARMACY_NO_COVERAGE: '🕒',
       SIXTH_WORK_DAY: '📆',
       CONSECUTIVE_SUNDAYS: '📅',
       LOW_DAYS_OFF: '🛌',
@@ -5684,7 +6176,7 @@ class CalendarManager {
     };
 
     const blockingHtml = (blockingErrors || []).map(err =>
-      `<div class="schedule-warning-item warn-item-error"><span class="warn-icon">🚫</span><span class="warn-text"><strong>Conflito bloqueante:</strong> ${err.message}</span></div>`
+      `<div class="schedule-warning-item warn-item-error"><span class="warn-icon">${iconByCode[err.code] || '🚫'}</span><span class="warn-text"><strong>Conflito bloqueante:</strong> ${err.message}</span></div>`
     ).join('');
 
     const actionsHtml = (previewActions || []).map(act => {
@@ -5705,7 +6197,7 @@ class CalendarManager {
 
     const totalCount = (blockingErrors?.length || 0) + (warnings?.length || 0) + (previewActions?.length || 0);
     const subMsg = hasBlocking
-      ? 'Corrija a duplicidade acima para habilitar o salvamento'
+      ? 'Corrija o conflito acima para habilitar o salvamento'
       : 'Informativo — você pode salvar ou cancelar sem alterar a escala';
 
     return `
@@ -5723,6 +6215,8 @@ class CalendarManager {
     if (!box || !dateKey || !window.scheduleValidator) return;
 
     const modalDuplicates = this.findModalDuplicates(dateKey);
+    const modalTimeErrors = this.validateModalTimeErrors(dateKey);
+    const blockingErrors = [...modalDuplicates, ...modalTimeErrors];
 
     const yearMonthKey = dateKey.slice(0, 7);
     const allSchedules = JSON.parse(JSON.stringify(this.store.getAllSchedules() || {}));
@@ -5737,15 +6231,16 @@ class CalendarManager {
 
     const warnings = window.scheduleValidator.evaluate({
       allSchedules: allSchedules,
-      targetDateKeys: [dateKey]
+      targetDateKeys: [dateKey],
+      explicitDraftDateKeys: [dateKey]
     });
 
-    if (modalDuplicates.length === 0 && warnings.length === 0 && (!reconciled.actions || reconciled.actions.length === 0)) {
+    if (blockingErrors.length === 0 && warnings.length === 0 && (!reconciled.actions || reconciled.actions.length === 0)) {
       box.classList.add('hidden');
       box.innerHTML = '';
     } else {
       box.classList.remove('hidden');
-      box.innerHTML = this.buildWarningsHtml(warnings, 'Prévia e Avisos antes de salvar', reconciled.actions, modalDuplicates);
+      box.innerHTML = this.buildWarningsHtml(warnings, 'Prévia e Avisos antes de salvar', reconciled.actions, blockingErrors);
     }
   }
 
@@ -5758,24 +6253,36 @@ class CalendarManager {
       return;
     }
 
-    const yearMonthKey = this.getYearMonthKey();
-    if (this.scheduler?.isProtectedHistoricalMonth && this.scheduler.isProtectedHistoricalMonth(yearMonthKey)) {
-      panel.classList.add('hidden');
-      panel.innerHTML = '';
-      return;
-    }
+    let warnings = [];
+    let titleText = 'Avisos Ativos neste Mês';
 
-    const warnings = window.scheduleValidator.evaluate({
-      allSchedules: this.store.getAllSchedules(),
-      targetYearMonth: yearMonthKey
-    });
+    if (this.activeView === 'detailed') {
+      const weekDates = this.getDetailedWeekDates();
+      const dateKeys = weekDates.map(w => w.dateKey);
+      warnings = window.scheduleValidator.evaluate({
+        allSchedules: this.store.getAllSchedules(),
+        targetDateKeys: dateKeys
+      });
+      titleText = 'Avisos Ativos nesta Semana';
+    } else {
+      const yearMonthKey = this.getYearMonthKey();
+      if (this.scheduler?.isProtectedHistoricalMonth && this.scheduler.isProtectedHistoricalMonth(yearMonthKey)) {
+        panel.classList.add('hidden');
+        panel.innerHTML = '';
+        return;
+      }
+      warnings = window.scheduleValidator.evaluate({
+        allSchedules: this.store.getAllSchedules(),
+        targetYearMonth: yearMonthKey
+      });
+    }
 
     if (warnings.length === 0) {
       panel.classList.add('hidden');
       panel.innerHTML = '';
     } else {
       panel.classList.remove('hidden');
-      panel.innerHTML = this.buildWarningsHtml(warnings, 'Avisos Ativos neste Mês');
+      panel.innerHTML = this.buildWarningsHtml(warnings, titleText);
     }
   }
 
@@ -5783,16 +6290,19 @@ class CalendarManager {
     const dateKey = document.getElementById('edit-slot-date')?.value;
     if (!dateKey) return;
 
-    // Validação bloqueante de duplicidade na mesma data dentro do modal de edição
+    // Validações bloqueantes: duplicidade na mesma data e ordem/sobreposição de horários
     const modalDuplicates = this.findModalDuplicates(dateKey);
-    if (modalDuplicates.length > 0) {
+    const modalTimeErrors = this.validateModalTimeErrors(dateKey);
+    const blockingErrors = [...modalDuplicates, ...modalTimeErrors];
+    if (blockingErrors.length > 0) {
       this.refreshEditModalLiveWarnings();
-      window.app?.showToast(`🚫 ${modalDuplicates[0].message}`, 'error');
+      window.app?.showToast(`🚫 ${blockingErrors[0].message}`, 'error');
       return;
     }
 
-    const yearMonthKey = this.getYearMonthKey();
-    let schedule = this.store.getMonthSchedule(yearMonthKey) || this.getEmptyMonthSchedule(this.currentYear, this.currentMonth);
+    const yearMonthKey = dateKey.slice(0, 7);
+    const [y, m] = yearMonthKey.split('-').map(Number);
+    let schedule = this.store.getMonthSchedule(yearMonthKey) || this.getEmptyMonthSchedule(y, m);
     if (!schedule.days) schedule.days = {};
 
     const { dayObj } = this.buildReconciledDraftDayFromModal(dateKey);
@@ -5805,7 +6315,7 @@ class CalendarManager {
   }
 
   clearDaySlots(dateKey) {
-    const yearMonthKey = this.getYearMonthKey();
+    const yearMonthKey = dateKey.slice(0, 7);
     const schedule = this.store.getMonthSchedule(yearMonthKey);
     if (!schedule || !schedule.days || !schedule.days[dateKey]) return;
 
@@ -5823,7 +6333,7 @@ class CalendarManager {
         dateKey,
         this.store.getEmployees() || [],
         this.store,
-        { previousDayObj: prevDay, isManualEdit: true }
+        { previousDayObj: prevDay, isManualEdit: true, isAutoGeneration: false }
       );
       schedule.days[dateKey] = res.dayObj;
     } else {
@@ -5834,6 +6344,334 @@ class CalendarManager {
     window.app?.closeModal('modal-edit-slot');
     this.render();
     window.app?.showToast('Dia limpo com sucesso!', 'info');
+  }
+
+  // ===========================================================================
+  // ABA DETALHADO (SEMANAL) — L2
+  // ===========================================================================
+  setActiveView(view, options = {}) {
+    const nextView = (view === 'detailed') ? 'detailed' : 'calendar';
+    const switchingToDetailed = (nextView === 'detailed' && this.activeView !== 'detailed');
+    this.activeView = nextView;
+
+    if (switchingToDetailed && !options.keepAnchor) {
+      const now = new Date();
+      this.detailedAnchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+
+    const calEl = document.getElementById('printable-calendar');
+    const detEl = document.getElementById('detailed-week-view');
+    const summaryEl = document.getElementById('admin-summary-bar');
+    const tabCal = document.getElementById('tab-view-calendar');
+    const tabDet = document.getElementById('tab-view-detailed');
+
+    if (calEl) calEl.classList.toggle('hidden', nextView !== 'calendar');
+    if (detEl) detEl.classList.toggle('hidden', nextView !== 'detailed');
+    if (summaryEl && nextView === 'detailed') {
+      summaryEl.classList.add('hidden');
+    } else if (summaryEl && this.store.isAdmin()) {
+      summaryEl.classList.remove('hidden');
+    }
+
+    if (tabCal) {
+      tabCal.classList.toggle('active', nextView === 'calendar');
+      tabCal.setAttribute('aria-selected', nextView === 'calendar' ? 'true' : 'false');
+    }
+    if (tabDet) {
+      tabDet.classList.toggle('active', nextView === 'detailed');
+      tabDet.setAttribute('aria-selected', nextView === 'detailed' ? 'true' : 'false');
+    }
+
+    this.render();
+    if (nextView === 'detailed') {
+      setTimeout(() => this.scrollDetailedToToday(false), 80);
+    }
+  }
+
+  changeDetailedWeek(deltaWeeks) {
+    const base = this.detailedAnchorDate || new Date();
+    this.detailedAnchorDate = new Date(base.getFullYear(), base.getMonth(), base.getDate() + (deltaWeeks * 7));
+    this.render();
+  }
+
+  goToCurrentDetailedWeek() {
+    const now = new Date();
+    this.detailedAnchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    this.render();
+    setTimeout(() => this.scrollDetailedToToday(true), 80);
+  }
+
+  getDetailedWeekDates() {
+    const anchor = this.detailedAnchorDate || new Date();
+    const base = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+    const dow = base.getDay();
+    const isAdmin = this.store.isAdmin();
+
+    // Admin: Segunda a Domingo | Público: Domingo a Sábado
+    const diffToStart = isAdmin ? (dow === 0 ? 6 : dow - 1) : dow;
+    const startDate = new Date(base.getFullYear(), base.getMonth(), base.getDate() - diffToStart);
+
+    const list = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+      const y = d.getFullYear();
+      const m = d.getMonth() + 1;
+      const day = d.getDate();
+      list.push({
+        date: d,
+        dateKey: `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+        yearMonthKey: `${y}-${String(m).padStart(2, '0')}`,
+        dayOfWeek: d.getDay(),
+        dayNumber: day,
+        month: m,
+        year: y
+      });
+    }
+    return list;
+  }
+
+  formatDetailedWeekRangeLabel(weekDates) {
+    if (!Array.isArray(weekDates) || weekDates.length < 7) return '';
+    const monthsLower = [
+      'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+      'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'
+    ];
+    const first = weekDates[0];
+    const last = weekDates[6];
+    if (first.year === last.year && first.month === last.month) {
+      return `${first.dayNumber} a ${last.dayNumber} de ${monthsLower[first.month - 1]} de ${first.year}`;
+    }
+    if (first.year === last.year) {
+      return `${first.dayNumber} de ${monthsLower[first.month - 1]} a ${last.dayNumber} de ${monthsLower[last.month - 1]} de ${first.year}`;
+    }
+    return `${first.dayNumber} de ${monthsLower[first.month - 1]} de ${first.year} a ${last.dayNumber} de ${monthsLower[last.month - 1]} de ${last.year}`;
+  }
+
+  scrollDetailedToToday(smooth = true) {
+    const scroller = document.getElementById('detailed-week-scroll');
+    if (!scroller) return;
+    const todayCard = scroller.querySelector('.detailed-day-card.is-today');
+    if (!todayCard) return;
+    if (scroller.scrollWidth <= scroller.clientWidth + 4) return;
+    const targetLeft = Math.max(0, todayCard.offsetLeft - 16);
+    scroller.scrollTo({ left: targetLeft, behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  renderDetailedWeekView() {
+    const gridEl = document.getElementById('detailed-week-grid');
+    const labelEl = document.getElementById('detailed-week-range-label');
+    const btnCurrent = document.getElementById('btn-current-week');
+    if (!gridEl) return;
+
+    const isAdmin = this.store.isAdmin();
+    const weekDates = this.getDetailedWeekDates();
+    const rules = window.L2ScheduleRules;
+    const validator = window.scheduleValidator;
+    const allSchedules = this.store.getAllSchedules() || {};
+
+    if (labelEl) {
+      labelEl.textContent = this.formatDetailedWeekRangeLabel(weekDates);
+    }
+
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const isViewingCurrentWeek = weekDates.some(wd => wd.dateKey === todayKey);
+    if (btnCurrent) {
+      btnCurrent.classList.toggle('btn-current-week-away', !isViewingCurrentWeek);
+    }
+
+    const crossesMonth = (weekDates[0].month !== weekDates[6].month) || (weekDates[0].year !== weekDates[6].year);
+    const weekdayShort = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+    const weekdayFull = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    const monthAbbr = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+    gridEl.innerHTML = '';
+
+    weekDates.forEach(wd => {
+      const ym = wd.yearMonthKey;
+      const monthSched = allSchedules[ym];
+      const monthGenerated = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(monthSched?.days);
+      const rawDay = monthSched?.days?.[wd.dateKey] || null;
+      const isDayGenerated = Boolean(monthGenerated && rawDay);
+      const isWeekend = (wd.dayOfWeek === 0 || wd.dayOfWeek === 6);
+      const isToday = (wd.dateKey === todayKey);
+
+      const normalizedSlots = rawDay ? this.normalizeDaySlots(rawDay.slots) : [[], [], []];
+      const coverage = (rules && isDayGenerated && ym >= rules.EFFECTIVE_FROM)
+        ? rules.analyzeDayCoverage(rawDay, wd.dateKey, true)
+        : null;
+      const hasCoverageAlert = Boolean(isAdmin && coverage && coverage.gaps && coverage.gaps.length > 0);
+
+      const card = document.createElement('div');
+      card.className = 'detailed-day-card'
+        + (isWeekend ? ' is-weekend' : '')
+        + (isToday ? ' is-today' : '')
+        + (hasCoverageAlert ? ' has-coverage-gap' : '')
+        + (!isDayGenerated ? ' is-ungenerated' : '');
+      card.dataset.dateKey = wd.dateKey;
+
+      const dateDisplay = crossesMonth
+        ? `${String(wd.dayNumber).padStart(2, '0')} ${monthAbbr[wd.month - 1]}`
+        : `${String(wd.dayNumber).padStart(2, '0')}/${String(wd.month).padStart(2, '0')}`;
+
+      const headerHtml = `
+        <div class="detailed-day-header">
+          <div class="detailed-day-title">
+            <span class="detailed-weekday-name" title="${weekdayFull[wd.dayOfWeek]}">${weekdayShort[wd.dayOfWeek]}</span>
+            <span class="detailed-date-num">${dateDisplay}</span>
+          </div>
+          <div class="detailed-day-badges">
+            ${isToday ? '<span class="detailed-today-pill">Hoje</span>' : ''}
+            ${isAdmin ? '<span class="detailed-edit-hint" title="Clique para editar horários"><i data-lucide="pencil"></i></span>' : ''}
+          </div>
+        </div>
+      `;
+
+      let bodyHtml = '';
+      if (!isDayGenerated) {
+        bodyHtml = '<div class="detailed-ungenerated">Escala ainda não gerada</div>';
+      } else {
+        const workingCards = [];
+        const offCards = [];
+        const vacCards = [];
+
+        for (let t = 0; t < 3; t++) {
+          normalizedSlots[t].forEach((w, wIdx) => {
+            if (!w || !w.employeeName) return;
+            const safeName = String(w.employeeName).replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const dragAttrs = isAdmin
+              ? `draggable="true" data-emp="${safeName}" data-turn="${t}" data-widx="${wIdx}" data-date="${wd.dateKey}"`
+              : `data-emp="${safeName}" data-turn="${t}" data-widx="${wIdx}" data-date="${wd.dateKey}"`;
+
+            if (rules?.isWorkerVacation(w)) {
+              vacCards.push(`
+                <div class="detailed-worker-card is-vacation-card" ${dragAttrs}>
+                  <span class="detailed-status-name color-red is-vacation">${safeName}</span>
+                  <span class="detailed-status-tag tag-vac">Férias</span>
+                </div>
+              `);
+              return;
+            }
+            if (rules?.isWorkerDayOff(w)) {
+              offCards.push(`
+                <div class="detailed-worker-card is-day-off-card" ${dragAttrs}>
+                  <span class="detailed-status-name color-green">${safeName}</span>
+                  <span class="detailed-status-tag tag-off">Folga</span>
+                </div>
+              `);
+              return;
+            }
+
+            const eff = rules ? rules.getEffectiveWorkerSchedule(w, t) : { periods: [], breakStart: null, breakEnd: null, isBroken: false };
+            let linesHtml = '';
+            if (eff.isBroken && eff.periods.length >= 2) {
+              linesHtml = eff.periods
+                .map(p => `<div class="detailed-worker-time">${p.start}–${p.end}</div>`)
+                .join('');
+            } else if (eff.periods.length === 1) {
+              linesHtml = `<div class="detailed-worker-time">${eff.periods[0].start}–${eff.periods[0].end}</div>`;
+              if (eff.breakStart && eff.breakEnd) {
+                linesHtml += `<div class="detailed-worker-break">Intervalo: ${eff.breakStart}–${eff.breakEnd}</div>`;
+              }
+            }
+
+            const nameColorCls = (w.color === 'RED' || isWeekend) ? 'is-weekend-name' : '';
+            workingCards.push(`
+              <div class="detailed-worker-card is-working-card turn-accent-${t}" ${dragAttrs}>
+                <div class="detailed-worker-name ${nameColorCls}">${safeName}</div>
+                ${linesHtml}
+              </div>
+            `);
+          });
+        }
+
+        const allCardsHtml = [...workingCards, ...offCards, ...vacCards].join('');
+        bodyHtml = allCardsHtml || '<div class="detailed-empty-day">Sem atribuições neste dia</div>';
+      }
+
+      const alertHtml = hasCoverageAlert
+        ? `<div class="detailed-coverage-alert" role="status"><span class="detailed-coverage-icon">⚠️</span><span class="detailed-coverage-text">${coverage.message}</span></div>`
+        : '';
+
+      card.innerHTML = `
+        ${headerHtml}
+        <div class="detailed-day-body">${bodyHtml}</div>
+        ${alertHtml}
+      `;
+
+      if (isAdmin) {
+        card.addEventListener('click', () => {
+          if (this.hasJustDragged) {
+            this.hasJustDragged = false;
+            return;
+          }
+          const curMonth = this.store.getMonthSchedule(ym) || this.getEmptyMonthSchedule(wd.year, wd.month);
+          const dayObj = curMonth.days?.[wd.dateKey] || {
+            dayNumber: wd.dayNumber,
+            dayOfWeek: wd.dayOfWeek,
+            slots: [{ workers: [] }, { workers: [] }, { workers: [] }]
+          };
+          this.openEditSlotModal(wd.dateKey, dayObj);
+        });
+
+        this.attachDetailedCardDragAndDrop(card, wd.dateKey);
+      }
+
+      gridEl.appendChild(card);
+    });
+
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  attachDetailedCardDragAndDrop(dayCard, dateKey) {
+    const workerCards = dayCard.querySelectorAll('.detailed-worker-card[draggable="true"]');
+    workerCards.forEach(wc => {
+      wc.addEventListener('dragstart', (e) => {
+        e.stopPropagation();
+        this.draggedWorker = {
+          dateKey: wc.dataset.date,
+          turnIndex: parseInt(wc.dataset.turn, 10),
+          workerIndex: parseInt(wc.dataset.widx, 10),
+          employeeName: wc.dataset.emp
+        };
+        wc.classList.add('chip-dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', wc.dataset.emp || '');
+      });
+
+      wc.addEventListener('dragend', (e) => {
+        e.stopPropagation();
+        wc.classList.remove('chip-dragging');
+        setTimeout(() => { this.draggedWorker = null; }, 50);
+      });
+    });
+
+    dayCard.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+    });
+
+    dayCard.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!this.draggedWorker) return;
+
+      this.hasJustDragged = true;
+      setTimeout(() => { this.hasJustDragged = false; }, 120);
+
+      const targetCard = e.target.closest('.detailed-worker-card');
+      const isDroppingOnPerson = Boolean(targetCard && !targetCard.classList.contains('chip-dragging'));
+      const targetTurnIndex = isDroppingOnPerson
+        ? parseInt(targetCard.dataset.turn, 10)
+        : this.draggedWorker.turnIndex;
+      const replaceWorkerIndex = isDroppingOnPerson
+        ? parseInt(targetCard.dataset.widx, 10)
+        : -1;
+      const isGrouping = !isDroppingOnPerson;
+
+      this.moveOrSwapWorker(this.draggedWorker, dateKey, targetTurnIndex, isGrouping, replaceWorkerIndex);
+    });
   }
 
   renderFilterOptions() {
@@ -6808,25 +7646,37 @@ class CalendarManager {
       return;
     }
 
-    const yearMonthKey = this.getYearMonthKey();
+    const yearMonthKey = targetDateKey.slice(0, 7);
+    const [py, pm, targetDayNumber] = targetDateKey.split('-').map(Number);
     let schedule = this.store.getMonthSchedule(yearMonthKey);
     if (!schedule) {
-      schedule = this.getEmptyMonthSchedule(this.currentYear, this.currentMonth);
+      schedule = this.getEmptyMonthSchedule(py, pm);
     }
     if (!schedule.days) schedule.days = {};
 
-    const targetDayNumber = parseInt(targetDateKey.split('-')[2], 10);
-    const dateObj = new Date(this.currentYear, this.currentMonth - 1, targetDayNumber);
+    const prevDay = schedule.days[targetDateKey] ? JSON.parse(JSON.stringify(schedule.days[targetDateKey])) : null;
+    const dateObj = new Date(py, pm - 1, targetDayNumber);
 
     const clonedSlots = this.copiedDayData.slots.map(turnWorkers => ({
       workers: turnWorkers.map(w => JSON.parse(JSON.stringify(w)))
     }));
 
-    schedule.days[targetDateKey] = {
+    let pastedDayObj = {
       dayNumber: targetDayNumber,
       dayOfWeek: dateObj.getDay(),
       slots: clonedSlots
     };
+    if (window.L2ScheduleRules?.reconcileDayObj) {
+      pastedDayObj = window.L2ScheduleRules.reconcileDayObj(
+        pastedDayObj,
+        targetDateKey,
+        this.store.getEmployees() || [],
+        this.store,
+        { previousDayObj: prevDay, isManualEdit: true, isAutoGeneration: false }
+      ).dayObj;
+    }
+
+    schedule.days[targetDateKey] = pastedDayObj;
 
     this.store.saveMonthSchedule(yearMonthKey, schedule);
     this.render();
