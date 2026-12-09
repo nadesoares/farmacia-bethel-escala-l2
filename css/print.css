@@ -140,3 +140,7 @@
     color: #cc0000 !important;
   }
 }
+
+@media print {
+  body:not(.is-admin) { display: none !important; }
+}

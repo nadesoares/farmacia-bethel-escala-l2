@@ -16,7 +16,7 @@
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
   <link rel="stylesheet" href="css/style.css?v=13.3">
-  <link rel="stylesheet" href="css/print.css?v=10.0" media="print">
+  <link rel="stylesheet" href="css/print.css?v=10.1" media="print">
 </head>
 <body>
 
@@ -137,8 +137,8 @@
               </a>
             </div>
 
-            <!-- ⬇ Baixar / Imprimir (Seção com Sub-itens) -->
-            <div class="dropdown-section">
+            <!-- Exportação da escala (Admin) -->
+            <div class="dropdown-section admin-only hidden">
               <div class="dropdown-section-title">
                 <i data-lucide="download"></i>
                 <span>Baixar / Imprimir</span>
@@ -157,10 +157,10 @@
               </button>
             </div>
 
-            <div class="dropdown-divider"></div>
+            <div class="dropdown-divider admin-only hidden"></div>
 
             <!-- 🗑 Excluir escala (Ação Destrutiva em Vermelho) -->
-            <button id="btn-clear-month" class="dropdown-item dropdown-item-danger" title="Limpar escala do mês">
+            <button id="btn-clear-month" class="dropdown-item dropdown-item-danger admin-only hidden" title="Limpar escala do mês">
               <i data-lucide="trash-2"></i>
               <span>Excluir escala</span>
             </button>
@@ -1505,6 +1505,7 @@ class Store {
   }
 
   saveMonthSchedule(yearMonthKey, scheduleData) {
+    if (!this.isAdmin()) return;
     const schedules = this.getAllSchedules();
     const existing = schedules[yearMonthKey];
     if (existing && Array.isArray(existing.selectedEmployeeIds) && existing.selectedEmployeeIds.length > 0 && (!scheduleData.selectedEmployeeIds || scheduleData.selectedEmployeeIds.length === 0)) {
@@ -1533,6 +1534,7 @@ class Store {
   }
 
   deleteMonthSchedule(yearMonthKey) {
+    if (!this.isAdmin()) return;
     const schedules = this.getAllSchedules();
     delete schedules[yearMonthKey];
     localStorage.setItem(STORAGE_KEYS.SCHEDULES, JSON.stringify(schedules));
@@ -4347,7 +4349,7 @@ class CalendarManager {
       this.openWeekendReport();
     });
     document.getElementById('btn-print-weekend-report')?.addEventListener('click', () => {
-      window.print();
+      window.exportManager?.printCalendar();
     });
 
     document.getElementById('btn-dropdown-consolidated-today')?.addEventListener('click', () => {
@@ -4473,6 +4475,7 @@ class CalendarManager {
   }
 
   openClearMonthConfirmModal() {
+    if (!this.store.isAdmin()) return;
     const monthLabel = `${MONTH_NAMES[this.currentMonth - 1]} / ${this.currentYear}`;
     const labelEl = document.getElementById('confirm-clear-month-label');
     if (labelEl) labelEl.textContent = monthLabel;
@@ -4480,6 +4483,7 @@ class CalendarManager {
   }
 
   executeClearCurrentMonth() {
+    if (!this.store.isAdmin()) return;
     const yearMonthKey = `${this.currentYear}-${String(this.currentMonth).padStart(2, '0')}`;
     const monthLabel = `${MONTH_NAMES[this.currentMonth - 1]} / ${this.currentYear}`;
     const existingSchedule = this.store.getMonthSchedule(yearMonthKey);
@@ -4512,6 +4516,7 @@ class CalendarManager {
   }
 
   generateAndSaveCurrentMonth() {
+    if (!this.store.isAdmin()) return;
     try {
       const schedule = this.scheduler.generateMonthSchedule(this.currentYear, this.currentMonth);
       this.store.saveMonthSchedule(this.getYearMonthKey(), schedule);
@@ -4523,6 +4528,7 @@ class CalendarManager {
   }
 
   openWeekendReport() {
+    if (!this.store.isAdmin()) return;
     const yearMonthKey = `${this.currentYear}-${String(this.currentMonth).padStart(2, '0')}`;
     const schedule = this.store.getMonthSchedule(yearMonthKey) || this.store.getSchedule(yearMonthKey);
     const employees = this.store.getActiveEmployees();
@@ -7524,6 +7530,7 @@ class CalendarManager {
   }
 
   openMonthTeamModal() {
+    if (!this.store.isAdmin()) return;
     const yearMonthKey = this.getYearMonthKey();
     if (this.scheduler?.isProtectedHistoricalMonth && this.scheduler.isProtectedHistoricalMonth(yearMonthKey)) {
       window.app?.showToast('Meses anteriores a Dezembro/2026 são histórico preservado e não podem ser regenerados.', 'info');
@@ -7597,6 +7604,7 @@ class CalendarManager {
   }
 
   saveMonthTeam() {
+    if (!this.store.isAdmin()) return;
     const container = document.getElementById('month-team-checklist-container');
     if (!container) return;
 
@@ -9261,6 +9269,7 @@ class App {
         this.showToast('Sessão de 2h expirada. Digite a senha novamente para editar.', 'info');
       }
     };
+    window.addEventListener('beforeprint', checkSessionExpiry);
     setInterval(checkSessionExpiry, 15000);
     window.addEventListener('focus', checkSessionExpiry);
     document.addEventListener('visibilitychange', () => {
@@ -9271,6 +9280,11 @@ class App {
   updateAdminUI() {
     const isAdmin = this.store.isAdmin();
     document.body.classList.toggle('is-admin', isAdmin);
+    if (!isAdmin) {
+      for (const id of ['modal-month-team', 'modal-confirm-clear-month', 'modal-weekend-report']) {
+        document.getElementById(id)?.classList.add('hidden');
+      }
+    }
     const adminToggleBtn = document.getElementById('btn-toggle-admin');
 
     if (adminToggleBtn) {
@@ -9457,10 +9471,12 @@ class ExportManager {
   }
 
   printCalendar() {
+    if (!window.store.isAdmin()) return;
     window.print();
   }
 
   async exportAsImage() {
+    if (!window.store.isAdmin()) return;
     const element = document.querySelector('.calendar-card');
     if (!element) return;
 
@@ -9479,6 +9495,7 @@ class ExportManager {
         logging: false
       });
 
+      if (!window.store.isAdmin()) return;
       const imgData = canvas.toDataURL('image/png');
       const link = document.createElement('a');
       link.download = this.getFilename('png');
@@ -9495,6 +9512,7 @@ class ExportManager {
   }
 
   async exportAsPDF() {
+    if (!window.store.isAdmin()) return;
     const element = document.querySelector('.calendar-card');
     if (!element) return;
 
@@ -9513,6 +9531,7 @@ class ExportManager {
         logging: false
       });
 
+      if (!window.store.isAdmin()) return;
       const imgData = canvas.toDataURL('image/png');
       const { jsPDF } = window.jspdf;
 
