@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=13.3">
+  <link rel="stylesheet" href="css/style.css?v=13.4">
   <link rel="stylesheet" href="css/print.css?v=10.1" media="print">
 </head>
 <body>
@@ -44,41 +44,47 @@
 
         <!-- NAVEGAÇÃO DO CALENDÁRIO -->
         <div class="topbar-block block-nav">
-          <div class="date-navigator">
-            <button id="btn-prev-month" class="nav-arrow-btn" title="Mês Anterior">
+          <div id="topbar-month-navigator" class="date-navigator">
+            <button id="btn-prev-month" class="nav-arrow-btn" title="Mês Anterior" aria-label="Mês Anterior">
               <i data-lucide="chevron-left"></i>
             </button>
             <div class="month-label-wrapper">
               <h2 id="current-month-display">MAIO / 2026</h2>
               <input type="month" id="month-picker" class="hidden-picker" value="2026-05">
             </div>
-            <button id="btn-next-month" class="nav-arrow-btn" title="Próximo Mês">
+            <button id="btn-next-month" class="nav-arrow-btn" title="Próximo Mês" aria-label="Próximo Mês">
               <i data-lucide="chevron-right"></i>
             </button>
           </div>
-          <button id="btn-today" class="btn-today-pill" title="Mês Atual">
+          <button id="btn-today" class="btn-today-pill btn-today-stacked" title="Ir para hoje">
             <i data-lucide="calendar" class="icon-sm"></i>
-            <span>Hoje</span>
-          </button>
-
-          <!-- RELÓGIO DIGITAL EM TEMPO REAL -->
-          <div id="realtime-clock" class="realtime-clock-badge" title="Horário Atual em Tempo Real">
-            <i data-lucide="clock" class="icon-sm"></i>
-            <span id="realtime-clock-text">--:--:--</span>
-          </div>
-
-          <!-- INDICADOR VISUAL DE ESCALA SALVA NA NUVEM -->
-          <button type="button" id="cloud-sync-indicator" class="cloud-sync-badge status-empty" title="Clique para sincronizar com a nuvem agora">
-            <i data-lucide="cloud" id="cloud-sync-icon" class="icon-sm"></i>
-            <span id="cloud-sync-text">Sem escala</span>
+            <span class="today-btn-texts">
+              <span class="today-btn-main">Hoje</span>
+              <span id="today-btn-sub" class="today-btn-sub">--</span>
+            </span>
           </button>
         </div>
       </div>
 
+      <!-- SELETOR DE ABAS NA BARRA SUPERIOR: CALENDÁRIO | DETALHADO (L2) -->
+      <div id="schedule-view-tabs" class="schedule-view-tabs topbar-view-tabs no-print" role="tablist" aria-label="Modo de visualização da escala">
+        <button type="button" id="tab-view-calendar" class="view-tab-btn active" role="tab" aria-selected="true" data-view="calendar">
+          <i data-lucide="calendar-days" class="icon-sm"></i>
+          <span>Calendário</span>
+        </button>
+        <button type="button" id="tab-view-detailed" class="view-tab-btn" role="tab" aria-selected="false" data-view="detailed">
+          <i data-lucide="clock" class="icon-sm"></i>
+          <span>Detalhado</span>
+        </button>
+      </div>
 
-
-      <!-- GRUPO DIREITO: AÇÕES DE ADMIN E BOTÃO ADMIN -->
+      <!-- GRUPO DIREITO: NUVEM (ADMIN), AÇÕES DE ADMIN E BOTÃO ADMIN -->
       <div class="topbar-right-group">
+        <!-- INDICADOR COMPACTO DE NUVEM (APENAS ADMIN, SÓ ÍCONE) -->
+        <button type="button" id="cloud-sync-indicator" class="cloud-sync-badge cloud-icon-only status-empty admin-only hidden" title="Clique para sincronizar com a nuvem agora" aria-label="Status de sincronização na nuvem">
+          <span id="cloud-sync-svg-slot" class="cloud-sync-svg-slot" aria-hidden="true"></span>
+        </button>
+
         <!-- AÇÃO PRINCIPAL (GERAR ESCALA - APENAS NO MODO ADMIN) -->
         <div class="topbar-block block-main-action admin-only hidden">
           <button id="btn-auto-generate" class="btn btn-emerald" title="Gerar escala automática para a equipe deste mês">
@@ -184,18 +190,6 @@
 
     <!-- CALENDAR BOARD CONTAINER -->
     <div class="calendar-card">
-      <!-- SELETOR DE ABAS: CALENDÁRIO MENSAL | DETALHADO SEMANAL (L2) -->
-      <div id="schedule-view-tabs" class="schedule-view-tabs no-print" role="tablist" aria-label="Modo de visualização da escala">
-        <button type="button" id="tab-view-calendar" class="view-tab-btn active" role="tab" aria-selected="true" data-view="calendar">
-          <i data-lucide="calendar-days" class="icon-sm"></i>
-          <span>Calendário</span>
-        </button>
-        <button type="button" id="tab-view-detailed" class="view-tab-btn" role="tab" aria-selected="false" data-view="detailed">
-          <i data-lucide="clock" class="icon-sm"></i>
-          <span>Detalhado</span>
-        </button>
-      </div>
-
       <div id="printable-calendar" class="printable-calendar">
         
         <!-- FLOATING COPY/PASTE STATUS BAR -->
@@ -4296,19 +4290,27 @@ class CalendarManager {
   }
 
   startRealtimeClock() {
-    const updateClock = () => {
-      const clockTextEl = document.getElementById('realtime-clock-text');
-      if (!clockTextEl) return;
+    const updateTodayLabel = () => {
       const now = new Date();
-      const dayNameMap = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
-      const dayName = dayNameMap[now.getDay()];
+      const weekdayFirstNames = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+      const dayFirstName = weekdayFirstNames[now.getDay()];
+      const dd = String(now.getDate()).padStart(2, '0');
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
       const hours = String(now.getHours()).padStart(2, '0');
       const minutes = String(now.getMinutes()).padStart(2, '0');
-      const seconds = String(now.getSeconds()).padStart(2, '0');
-      clockTextEl.textContent = `${dayName}, ${hours}:${minutes}:${seconds}`;
+      const subText = `${dayFirstName}, ${dd}/${mm}`;
+
+      const subEl = document.getElementById('today-btn-sub');
+      if (subEl) subEl.textContent = subText;
+
+      const btnToday = document.getElementById('btn-today');
+      if (btnToday) {
+        btnToday.title = `Ir para hoje (${subText} • ${hours}:${minutes})`;
+        btnToday.setAttribute('aria-label', `Hoje, ${subText}`);
+      }
     };
-    updateClock();
-    setInterval(updateClock, 1000);
+    updateTodayLabel();
+    setInterval(updateTodayLabel, 30000);
   }
 
   bindEvents() {
@@ -4464,9 +4466,14 @@ class CalendarManager {
     const now = new Date();
     this.currentYear = now.getFullYear();
     this.currentMonth = now.getMonth() + 1;
+    this.detailedAnchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     this.render();
     setTimeout(() => {
-      this.scrollToTodayCard(true);
+      if (this.activeView === 'detailed') {
+        this.scrollDetailedToToday(true);
+      } else {
+        this.scrollToTodayCard(true);
+      }
     }, 80);
   }
 
@@ -4662,11 +4669,25 @@ class CalendarManager {
     if (window.lucide) window.lucide.createIcons();
   }
 
+  buildCloudStatusSvg(state) {
+    // Nuvem compacta com ícone pequeno dentro: ✓ (ok), × (erro), ↻ girando (salvando)
+    const cloudPath = '<path d="M6.5 19h11.2a4.3 4.3 0 0 0 .5-8.57A5.8 5.8 0 0 0 6.84 8.6 3.8 3.8 0 0 0 6.5 19Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>';
+    if (state === 'synced') {
+      return `<svg class="cloud-status-svg" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">${cloudPath}<path d="M9.4 13.7l1.8 1.8 3.6-3.7" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+    if (state === 'error') {
+      return `<svg class="cloud-status-svg" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">${cloudPath}<path d="M10.1 11.6l3.8 3.8M13.9 11.6l-3.8 3.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>`;
+    }
+    if (state === 'syncing') {
+      return `<svg class="cloud-status-svg" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">${cloudPath}<g class="cloud-inner-spin"><path d="M14.3 12.7a2.5 2.5 0 1 0 .2 1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14.6 10.9v2h-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`;
+    }
+    return `<svg class="cloud-status-svg" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">${cloudPath}</svg>`;
+  }
+
   updateCloudSyncIndicator(scheduleArg) {
     const badge = document.getElementById('cloud-sync-indicator');
-    const textEl = document.getElementById('cloud-sync-text');
-    const iconEl = document.getElementById('cloud-sync-icon');
-    if (!badge || !textEl) return;
+    const slotEl = document.getElementById('cloud-sync-svg-slot');
+    if (!badge || !slotEl) return;
 
     const yearMonthKey = this.getYearMonthKey();
     const schedule = scheduleArg !== undefined ? scheduleArg : this.store.getMonthSchedule(yearMonthKey);
@@ -4681,23 +4702,25 @@ class CalendarManager {
 
     if (syncState === 'syncing') {
       badge.classList.add('status-syncing');
-      textEl.textContent = 'Sincronizando...';
-      if (iconEl) iconEl.setAttribute('data-lucide', 'refresh-cw');
+      slotEl.innerHTML = this.buildCloudStatusSvg('syncing');
+      badge.title = 'Salvando / sincronizando na nuvem...';
+      badge.setAttribute('aria-label', 'Salvando na nuvem');
     } else if (syncState === 'error') {
       badge.classList.add('status-error');
-      textEl.textContent = 'Erro na nuvem';
-      if (iconEl) iconEl.setAttribute('data-lucide', 'cloud-off');
+      slotEl.innerHTML = this.buildCloudStatusSvg('error');
+      badge.title = 'Não foi possível salvar na nuvem — clique para tentar novamente';
+      badge.setAttribute('aria-label', 'Erro ao salvar na nuvem');
     } else if (hasWorkers) {
       badge.classList.add('status-synced');
-      textEl.textContent = 'Salva na nuvem ✓';
-      if (iconEl) iconEl.setAttribute('data-lucide', 'cloud');
+      slotEl.innerHTML = this.buildCloudStatusSvg('synced');
+      badge.title = 'Escala salva na nuvem ✓ — clique para sincronizar';
+      badge.setAttribute('aria-label', 'Escala salva na nuvem');
     } else {
       badge.classList.add('status-empty');
-      textEl.textContent = 'Sem escala';
-      if (iconEl) iconEl.setAttribute('data-lucide', 'cloud');
+      slotEl.innerHTML = this.buildCloudStatusSvg('empty');
+      badge.title = 'Sem escala salva neste mês — clique para sincronizar';
+      badge.setAttribute('aria-label', 'Sem escala salva');
     }
-
-    if (window.lucide) window.lucide.createIcons();
   }
 
   renderConsolidatedTodayContainers() {
@@ -4905,11 +4928,21 @@ class CalendarManager {
     const pickerEl = document.getElementById('month-picker');
     if (pickerEl) pickerEl.value = yearMonthKey;
 
+    const monthNavEl = document.getElementById('topbar-month-navigator');
+    if (monthNavEl) {
+      monthNavEl.classList.toggle('hidden', this.activeView === 'detailed');
+    }
+
     const btnToday = document.getElementById('btn-today');
     if (btnToday) {
       const now = new Date();
-      const isCurrentMonthYear = (this.currentYear === now.getFullYear() && this.currentMonth === (now.getMonth() + 1));
-      btnToday.classList.toggle('btn-today-pulse', !isCurrentMonthYear);
+      let isOnCurrentPeriod = (this.currentYear === now.getFullYear() && this.currentMonth === (now.getMonth() + 1));
+      if (this.activeView === 'detailed') {
+        const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        isOnCurrentPeriod = this.getDetailedWeekDates().some(wd => wd.dateKey === todayKey);
+      }
+      btnToday.classList.toggle('btn-today-away', !isOnCurrentPeriod);
+      btnToday.classList.remove('btn-today-pulse');
     }
 
     let schedule = this.store.getMonthSchedule(yearMonthKey);

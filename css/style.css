@@ -3288,3 +3288,329 @@ body.is-admin .detailed-day-card:hover {
     font-size: 0.73rem;
   }
 }
+
+
+/* === TOPBAR OTIMIZADA: HOJE 2 LINHAS + ABAS NO TOPO + NUVEM COMPACTA ADMIN (L2) === */
+.topbar-container {
+  max-width: 1380px;
+  padding: 0.45rem 0.85rem;
+  gap: 0.55rem;
+}
+
+.topbar-left-group {
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.topbar-right-group {
+  gap: 0.45rem;
+}
+
+.month-label-wrapper {
+  width: 148px;
+  min-width: 148px;
+}
+
+.month-label-wrapper h2 {
+  font-size: 0.88rem;
+}
+
+/* Botão Hoje em duas linhas ("Hoje" + "Quarta, 09/12") */
+.btn-today-pill.btn-today-stacked {
+  height: 38px;
+  padding: 0.2rem 0.68rem;
+  gap: 0.4rem;
+  line-height: 1.05;
+}
+
+.today-btn-texts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.1;
+}
+
+.today-btn-main {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: inherit;
+}
+
+.today-btn-sub {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.btn-today-pill.btn-today-stacked:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.btn-today-pill.btn-today-stacked:hover .today-btn-main {
+  color: #0f172a;
+}
+
+.btn-today-pill.btn-today-stacked:hover .today-btn-sub {
+  color: #475569;
+}
+
+.btn-today-pill.btn-today-away {
+  border-color: #10b981;
+  background: #ecfdf5;
+  color: #047857;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.18);
+}
+
+.btn-today-pill.btn-today-away .today-btn-main {
+  color: #047857;
+}
+
+.btn-today-pill.btn-today-away .today-btn-sub {
+  color: #059669;
+}
+
+@media (hover: hover) {
+  .btn-today-pill.btn-today-away:hover {
+    background: #d1fae5;
+    border-color: #059669;
+    color: #065f46;
+    box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.2);
+  }
+
+  .btn-today-pill.btn-today-away:hover .today-btn-main,
+  .btn-today-pill.btn-today-away:hover .today-btn-sub {
+    color: #065f46;
+  }
+}
+
+/* Abas Calendário | Detalhado integradas na barra superior */
+.schedule-view-tabs.topbar-view-tabs {
+  margin-bottom: 0;
+  padding: 0.2rem;
+  border-radius: var(--radius-pill);
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.topbar-view-tabs .view-tab-btn {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 0.78rem;
+  font-size: 0.78rem;
+  border-radius: var(--radius-pill);
+  gap: 0.34rem;
+  white-space: nowrap;
+}
+
+/* Indicador compacto de Nuvem (Admin-only, só ícone com check / X / reload dentro) */
+.cloud-sync-badge.cloud-icon-only {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  flex-shrink: 0;
+  gap: 0;
+}
+
+.cloud-sync-svg-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-synced {
+  background: #ecfdf5;
+  border: 1.5px solid #6ee7b7;
+  color: #059669;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-syncing {
+  background: #fffbeb;
+  border: 1.5px solid #fcd34d;
+  color: #d97706;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-error {
+  background: #fff1f2;
+  border: 1.5px solid #fda4af;
+  color: #dc2626;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-empty {
+  background: #f8fafc;
+  border: 1.5px solid #cbd5e1;
+  color: #64748b;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-syncing svg {
+  color: #d97706;
+  animation: none;
+}
+
+.cloud-sync-badge.cloud-icon-only.status-syncing .cloud-inner-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cloudSpin 1.1s linear infinite;
+}
+
+/* Quebra elegante em tablets / notebooks estreitos */
+@media (max-width: 1180px) {
+  .topbar-container {
+    flex-wrap: wrap;
+    row-gap: 0.45rem;
+  }
+}
+
+/* Celular (320px a 768px): abas na 2ª linha do cabeçalho, zero corte horizontal */
+@media (max-width: 768px) {
+  .app-topbar {
+    padding: 0.35rem 0.5rem !important;
+  }
+
+  .topbar-container {
+    padding: 0 !important;
+    flex-wrap: wrap !important;
+    gap: 0.42rem !important;
+    justify-content: space-between !important;
+  }
+
+  .topbar-left-group {
+    display: contents;
+  }
+
+  .topbar-brand {
+    order: 1;
+    max-width: calc(100% - 140px);
+  }
+
+  .topbar-right-group {
+    order: 2;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.28rem;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  body.is-admin .topbar-right-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .topbar-right-group .btn,
+  .topbar-right-group .btn-admin-pill {
+    height: 34px;
+    padding: 0.22rem 0.56rem;
+    font-size: 0.74rem;
+    gap: 0.25rem;
+  }
+
+  .schedule-view-tabs.topbar-view-tabs {
+    order: 3;
+    width: 100%;
+    height: auto;
+    padding: 0.22rem;
+    border-radius: 12px;
+  }
+
+  .topbar-view-tabs .view-tab-btn {
+    flex: 1 1 50%;
+    justify-content: center;
+    height: 38px;
+    min-height: 38px;
+    font-size: 0.82rem;
+    border-radius: 9px;
+  }
+
+  .topbar-block.block-nav {
+    order: 4;
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.35rem;
+    flex-wrap: nowrap;
+  }
+
+  .topbar-block.block-nav .date-navigator {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: space-between;
+    padding: 0.12rem 0.25rem;
+  }
+
+  .topbar-block.block-nav .month-label-wrapper {
+    width: auto;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .topbar-block.block-nav .month-label-wrapper h2 {
+    font-size: 0.82rem;
+  }
+
+  .btn-today-pill.btn-today-stacked {
+    flex-shrink: 0;
+    height: 38px;
+    padding: 0.18rem 0.58rem;
+  }
+
+  .cloud-sync-badge.cloud-icon-only {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+/* Ajuste fino para telas muito estreitas (320px a 380px) */
+@media (max-width: 400px) {
+  .bethel-logo-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .bethel-sub {
+    font-size: 0.58rem;
+  }
+
+  .bethel-title {
+    font-size: 0.88rem;
+  }
+
+  .badge-store-pill {
+    font-size: 0.56rem;
+    padding: 0.06rem 0.3rem;
+  }
+
+  .topbar-right-group .btn,
+  .topbar-right-group .btn-admin-pill {
+    height: 34px;
+    padding: 0.25rem 0.52rem;
+    font-size: 0.72rem;
+    gap: 0.24rem;
+  }
+
+  .topbar-block.block-nav .nav-arrow-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .topbar-block.block-nav .month-label-wrapper h2 {
+    font-size: 0.74rem;
+  }
+
+  .btn-today-pill.btn-today-stacked {
+    padding: 0.15rem 0.45rem;
+    gap: 0.28rem;
+  }
+
+  .today-btn-main {
+    font-size: 0.7rem;
+  }
+
+  .today-btn-sub {
+    font-size: 0.6rem;
+  }
+}
