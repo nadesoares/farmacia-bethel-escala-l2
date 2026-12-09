@@ -2793,3 +2793,9 @@ body.is-admin .calendar-day-cell.has-copied-active .day-cell-actions {
   border: 1px solid #bae6fd;
   color: #0369a1;
 }
+
+.shift-worker-row.row-duplicate-conflict {
+  border-color: #e11d48 !important;
+  background: #fff1f2 !important;
+  box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.16);
+}

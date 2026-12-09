@@ -358,6 +358,153 @@ const L2ScheduleRules = {
     });
   },
 
+  TURN_NAMES: ['Abertura', 'Intermediário', 'Fechamento'],
+
+  describeOccurrenceInDay(worker, turnIndex) {
+    if (this.isWorkerVacation(worker)) return 'consta como férias';
+    if (this.isWorkerDayOff(worker)) return 'consta como folga';
+    const turnName = this.TURN_NAMES[turnIndex] || `${turnIndex + 1}º Turno`;
+    return `está escalado(a) no turno de ${turnName}`;
+  },
+
+  findEmployeeInSlots(slots, employeeName) {
+    const targetNorm = this.normalizeName(employeeName);
+    if (!targetNorm || !Array.isArray(slots)) return null;
+    for (let t = 0; t < 3; t++) {
+      const list = Array.isArray(slots[t]) ? slots[t] : (Array.isArray(slots[t]?.workers) ? slots[t].workers : []);
+      const found = list.find(w => w && this.normalizeName(w.employeeName) === targetNorm);
+      if (found) return { worker: found, turnIndex: t };
+    }
+    return null;
+  },
+
+  formatDuplicateConflictMessage(employeeName, dateKey, existingWorker, existingTurnIndex) {
+    const brDate = this.formatDateBrShort(dateKey);
+    const desc = this.describeOccurrenceInDay(existingWorker, existingTurnIndex);
+    return `${employeeName} já ${desc} em ${brDate}. Edite o registro desse dia para alterar a escala.`;
+  },
+
+  /**
+   * Simula e valida um arrastar/soltar (ou troca) em cópias isoladas de origem e destino.
+   * Regras:
+   * - Cada funcionário só pode aparecer 1 vez por data (considerando Abertura, Intermediário, Fechamento, folga e férias).
+   * - Mover a única ocorrência entre turnos do mesmo dia é permitido.
+   * - Se origem ou destino ficar com duplicidade, cancela toda a operação sem alterar nenhum dos dois dias.
+   */
+  simulateDragOrSwap({
+    sourceSlots,
+    targetSlots,
+    sourceDateKey,
+    targetDateKey,
+    sourceTurnIndex,
+    sourceWorkerIndex,
+    targetTurnIndex,
+    isGrouping,
+    replaceWorkerIndex,
+    employees,
+    store
+  }) {
+    const sameDay = (sourceDateKey === targetDateKey);
+    const draftSource = this.cloneSlotsArray(sourceSlots);
+    const draftTarget = sameDay ? draftSource : this.cloneSlotsArray(targetSlots);
+
+    const srcList = draftSource[sourceTurnIndex] || [];
+    if (sourceWorkerIndex < 0 || sourceWorkerIndex >= srcList.length) {
+      return { ok: false, reason: 'Atribuição de origem não encontrada.' };
+    }
+
+    const [movedWorker] = srcList.splice(sourceWorkerIndex, 1);
+    const dstList = draftTarget[targetTurnIndex] || [];
+
+    const isSwap = !isGrouping && dstList.length > 0;
+    let targetWorker = null;
+
+    if (isSwap) {
+      const idxToReplace = (replaceWorkerIndex >= 0 && replaceWorkerIndex < dstList.length) ? replaceWorkerIndex : 0;
+      targetWorker = dstList[idxToReplace];
+      // Se soltar em cima da própria pessoa no mesmo dia/turno, nada muda
+      if (targetWorker && this.normalizeName(targetWorker.employeeName) === this.normalizeName(movedWorker.employeeName)) {
+        return { ok: false, reason: null, noop: true };
+      }
+
+      // Remove temporariamente o alvo para checar se o movido já existe em OUTRO lugar do destino
+      dstList.splice(idxToReplace, 1);
+
+      // 1) Verifica duplicidade no DESTINO (para movedWorker)
+      const dupInTarget = this.findEmployeeInSlots(draftTarget, movedWorker.employeeName);
+      if (dupInTarget) {
+        return {
+          ok: false,
+          conflictDateKey: targetDateKey,
+          conflictEmployee: movedWorker.employeeName,
+          reason: this.formatDuplicateConflictMessage(movedWorker.employeeName, targetDateKey, dupInTarget.worker, dupInTarget.turnIndex)
+        };
+      }
+
+      // 2) Verifica duplicidade na ORIGEM (para targetWorker, quando trocar entre dias diferentes)
+      if (!sameDay && targetWorker) {
+        const dupInSource = this.findEmployeeInSlots(draftSource, targetWorker.employeeName);
+        if (dupInSource) {
+          return {
+            ok: false,
+            conflictDateKey: sourceDateKey,
+            conflictEmployee: targetWorker.employeeName,
+            reason: this.formatDuplicateConflictMessage(targetWorker.employeeName, sourceDateKey, dupInSource.worker, dupInSource.turnIndex)
+          };
+        }
+      }
+
+      // Insere cada um na posição trocada
+      dstList.splice(idxToReplace, 0, movedWorker);
+      if (targetWorker) {
+        srcList.splice(sourceWorkerIndex, 0, targetWorker);
+      }
+    } else {
+      // Arraste para área livre / turno vazio: verifica se movedWorker já consta em qualquer turno do destino
+      const dupInTarget = this.findEmployeeInSlots(draftTarget, movedWorker.employeeName);
+      if (dupInTarget) {
+        return {
+          ok: false,
+          conflictDateKey: targetDateKey,
+          conflictEmployee: movedWorker.employeeName,
+          reason: this.formatDuplicateConflictMessage(movedWorker.employeeName, targetDateKey, dupInTarget.worker, dupInTarget.turnIndex)
+        };
+      }
+      dstList.push(movedWorker);
+    }
+
+    // Verificação extra de férias cadastradas na data destino/origem (caso ainda não estivesse no slot)
+    if (store?.isEmployeeOnVacationOnDate && Array.isArray(employees)) {
+      const checkVacConflict = (worker, dateKey) => {
+        if (!worker || this.isWorkerVacation(worker)) return null;
+        const emp = employees.find(e => e && this.normalizeName(e.name) === this.normalizeName(worker.employeeName));
+        if (emp && store.isEmployeeOnVacationOnDate(emp, dateKey)) {
+          const brDate = this.formatDateBrShort(dateKey);
+          return `${worker.employeeName} já consta como férias em ${brDate}. Edite o registro desse dia para alterar a escala.`;
+        }
+        return null;
+      };
+      if (!sameDay) {
+        const vacTargetErr = checkVacConflict(movedWorker, targetDateKey);
+        if (vacTargetErr) return { ok: false, conflictDateKey: targetDateKey, conflictEmployee: movedWorker.employeeName, reason: vacTargetErr };
+        if (targetWorker) {
+          const vacSourceErr = checkVacConflict(targetWorker, sourceDateKey);
+          if (vacSourceErr) return { ok: false, conflictDateKey: sourceDateKey, conflictEmployee: targetWorker.employeeName, reason: vacSourceErr };
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      sameDay,
+      isSwap,
+      movedWorker,
+      targetWorker,
+      draftSource,
+      draftTarget
+    };
+  },
+
   cloneSlotsArray(rawSlots) {
     const out = [[], [], []];
     if (!Array.isArray(rawSlots)) return out;
@@ -512,9 +659,9 @@ const L2ScheduleRules = {
 
     const availablePlantonistas = activePlantonistas.filter(p => !isOnVacOrOffInDay(p));
 
-    // 4b. Com exatamente 2 fixos trabalhando, garante que 1 abra (Slot 0) e 1 feche (Slot 2)
-    //     (evitando deixar Abertura ou Fechamento vazios caso um dos 2 fixos estivesse no Intermediário)
-    if (workingFixedCount === 2) {
+    // 4b. Na GERAÇÃO AUTOMÁTICA, com exatamente 2 fixos trabalhando, garante 1 na Abertura (Slot 0) e 1 no Fechamento (Slot 2).
+    //     Em ajustes manuais (arraste ou modal), preserva integralmente os turnos escolhidos pelo administrador!
+    if (options.isAutoGeneration && workingFixedCount === 2) {
       const countFixedIn = (t) => slots[t].filter(w =>
         this.isWorkerWorking(w) &&
         !w.isPlantonista &&
@@ -1267,7 +1414,7 @@ class PharmacyScheduler {
         dayKey,
         activeEmployees,
         this.store,
-        { isManualEdit: false }
+        { isManualEdit: false, isAutoGeneration: true }
       );
 
       daysSchedule[dayKey] = dayObj;
@@ -1525,6 +1672,20 @@ class L2ScheduleValidator {
         });
 
         if (workedDaysCount === 0) return;
+
+        // AVISO DE 6º DIA DE TRABALHO NA SEMANA (Segunda a Domingo, inclusive virada de mês/ano)
+        // Dispara com 6 ou 7 datas distintas trabalhadas, mesmo quando o total de horas estiver <= 40h!
+        if (workedDaysCount >= 6) {
+          warnings.push({
+            code: 'SIXTH_WORK_DAY',
+            severity: 'warning',
+            employeeName: emp.name,
+            weekStart: weekDates[0].dateKey,
+            weekEnd: weekDates[6].dateKey,
+            workedDaysCount,
+            message: `${emp.name} ficará escalado(a) em ${workedDaysCount} dias na semana de ${monBr} a ${sunBr}. A escala 5x2 prevê 5 dias de trabalho.`
+          });
+        }
 
         // Conta como folga APENAS datas explicitamente registradas como folga;
         // férias são tratadas como afastamento para evitar aviso indevido.

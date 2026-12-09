@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=13.1">
+  <link rel="stylesheet" href="css/style.css?v=13.2">
   <link rel="stylesheet" href="css/print.css?v=10.0" media="print">
 </head>
 <body>
@@ -2108,6 +2108,153 @@ const L2ScheduleRules = {
     });
   },
 
+  TURN_NAMES: ['Abertura', 'Intermediário', 'Fechamento'],
+
+  describeOccurrenceInDay(worker, turnIndex) {
+    if (this.isWorkerVacation(worker)) return 'consta como férias';
+    if (this.isWorkerDayOff(worker)) return 'consta como folga';
+    const turnName = this.TURN_NAMES[turnIndex] || `${turnIndex + 1}º Turno`;
+    return `está escalado(a) no turno de ${turnName}`;
+  },
+
+  findEmployeeInSlots(slots, employeeName) {
+    const targetNorm = this.normalizeName(employeeName);
+    if (!targetNorm || !Array.isArray(slots)) return null;
+    for (let t = 0; t < 3; t++) {
+      const list = Array.isArray(slots[t]) ? slots[t] : (Array.isArray(slots[t]?.workers) ? slots[t].workers : []);
+      const found = list.find(w => w && this.normalizeName(w.employeeName) === targetNorm);
+      if (found) return { worker: found, turnIndex: t };
+    }
+    return null;
+  },
+
+  formatDuplicateConflictMessage(employeeName, dateKey, existingWorker, existingTurnIndex) {
+    const brDate = this.formatDateBrShort(dateKey);
+    const desc = this.describeOccurrenceInDay(existingWorker, existingTurnIndex);
+    return `${employeeName} já ${desc} em ${brDate}. Edite o registro desse dia para alterar a escala.`;
+  },
+
+  /**
+   * Simula e valida um arrastar/soltar (ou troca) em cópias isoladas de origem e destino.
+   * Regras:
+   * - Cada funcionário só pode aparecer 1 vez por data (considerando Abertura, Intermediário, Fechamento, folga e férias).
+   * - Mover a única ocorrência entre turnos do mesmo dia é permitido.
+   * - Se origem ou destino ficar com duplicidade, cancela toda a operação sem alterar nenhum dos dois dias.
+   */
+  simulateDragOrSwap({
+    sourceSlots,
+    targetSlots,
+    sourceDateKey,
+    targetDateKey,
+    sourceTurnIndex,
+    sourceWorkerIndex,
+    targetTurnIndex,
+    isGrouping,
+    replaceWorkerIndex,
+    employees,
+    store
+  }) {
+    const sameDay = (sourceDateKey === targetDateKey);
+    const draftSource = this.cloneSlotsArray(sourceSlots);
+    const draftTarget = sameDay ? draftSource : this.cloneSlotsArray(targetSlots);
+
+    const srcList = draftSource[sourceTurnIndex] || [];
+    if (sourceWorkerIndex < 0 || sourceWorkerIndex >= srcList.length) {
+      return { ok: false, reason: 'Atribuição de origem não encontrada.' };
+    }
+
+    const [movedWorker] = srcList.splice(sourceWorkerIndex, 1);
+    const dstList = draftTarget[targetTurnIndex] || [];
+
+    const isSwap = !isGrouping && dstList.length > 0;
+    let targetWorker = null;
+
+    if (isSwap) {
+      const idxToReplace = (replaceWorkerIndex >= 0 && replaceWorkerIndex < dstList.length) ? replaceWorkerIndex : 0;
+      targetWorker = dstList[idxToReplace];
+      // Se soltar em cima da própria pessoa no mesmo dia/turno, nada muda
+      if (targetWorker && this.normalizeName(targetWorker.employeeName) === this.normalizeName(movedWorker.employeeName)) {
+        return { ok: false, reason: null, noop: true };
+      }
+
+      // Remove temporariamente o alvo para checar se o movido já existe em OUTRO lugar do destino
+      dstList.splice(idxToReplace, 1);
+
+      // 1) Verifica duplicidade no DESTINO (para movedWorker)
+      const dupInTarget = this.findEmployeeInSlots(draftTarget, movedWorker.employeeName);
+      if (dupInTarget) {
+        return {
+          ok: false,
+          conflictDateKey: targetDateKey,
+          conflictEmployee: movedWorker.employeeName,
+          reason: this.formatDuplicateConflictMessage(movedWorker.employeeName, targetDateKey, dupInTarget.worker, dupInTarget.turnIndex)
+        };
+      }
+
+      // 2) Verifica duplicidade na ORIGEM (para targetWorker, quando trocar entre dias diferentes)
+      if (!sameDay && targetWorker) {
+        const dupInSource = this.findEmployeeInSlots(draftSource, targetWorker.employeeName);
+        if (dupInSource) {
+          return {
+            ok: false,
+            conflictDateKey: sourceDateKey,
+            conflictEmployee: targetWorker.employeeName,
+            reason: this.formatDuplicateConflictMessage(targetWorker.employeeName, sourceDateKey, dupInSource.worker, dupInSource.turnIndex)
+          };
+        }
+      }
+
+      // Insere cada um na posição trocada
+      dstList.splice(idxToReplace, 0, movedWorker);
+      if (targetWorker) {
+        srcList.splice(sourceWorkerIndex, 0, targetWorker);
+      }
+    } else {
+      // Arraste para área livre / turno vazio: verifica se movedWorker já consta em qualquer turno do destino
+      const dupInTarget = this.findEmployeeInSlots(draftTarget, movedWorker.employeeName);
+      if (dupInTarget) {
+        return {
+          ok: false,
+          conflictDateKey: targetDateKey,
+          conflictEmployee: movedWorker.employeeName,
+          reason: this.formatDuplicateConflictMessage(movedWorker.employeeName, targetDateKey, dupInTarget.worker, dupInTarget.turnIndex)
+        };
+      }
+      dstList.push(movedWorker);
+    }
+
+    // Verificação extra de férias cadastradas na data destino/origem (caso ainda não estivesse no slot)
+    if (store?.isEmployeeOnVacationOnDate && Array.isArray(employees)) {
+      const checkVacConflict = (worker, dateKey) => {
+        if (!worker || this.isWorkerVacation(worker)) return null;
+        const emp = employees.find(e => e && this.normalizeName(e.name) === this.normalizeName(worker.employeeName));
+        if (emp && store.isEmployeeOnVacationOnDate(emp, dateKey)) {
+          const brDate = this.formatDateBrShort(dateKey);
+          return `${worker.employeeName} já consta como férias em ${brDate}. Edite o registro desse dia para alterar a escala.`;
+        }
+        return null;
+      };
+      if (!sameDay) {
+        const vacTargetErr = checkVacConflict(movedWorker, targetDateKey);
+        if (vacTargetErr) return { ok: false, conflictDateKey: targetDateKey, conflictEmployee: movedWorker.employeeName, reason: vacTargetErr };
+        if (targetWorker) {
+          const vacSourceErr = checkVacConflict(targetWorker, sourceDateKey);
+          if (vacSourceErr) return { ok: false, conflictDateKey: sourceDateKey, conflictEmployee: targetWorker.employeeName, reason: vacSourceErr };
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      sameDay,
+      isSwap,
+      movedWorker,
+      targetWorker,
+      draftSource,
+      draftTarget
+    };
+  },
+
   cloneSlotsArray(rawSlots) {
     const out = [[], [], []];
     if (!Array.isArray(rawSlots)) return out;
@@ -2262,9 +2409,9 @@ const L2ScheduleRules = {
 
     const availablePlantonistas = activePlantonistas.filter(p => !isOnVacOrOffInDay(p));
 
-    // 4b. Com exatamente 2 fixos trabalhando, garante que 1 abra (Slot 0) e 1 feche (Slot 2)
-    //     (evitando deixar Abertura ou Fechamento vazios caso um dos 2 fixos estivesse no Intermediário)
-    if (workingFixedCount === 2) {
+    // 4b. Na GERAÇÃO AUTOMÁTICA, com exatamente 2 fixos trabalhando, garante 1 na Abertura (Slot 0) e 1 no Fechamento (Slot 2).
+    //     Em ajustes manuais (arraste ou modal), preserva integralmente os turnos escolhidos pelo administrador!
+    if (options.isAutoGeneration && workingFixedCount === 2) {
       const countFixedIn = (t) => slots[t].filter(w =>
         this.isWorkerWorking(w) &&
         !w.isPlantonista &&
@@ -3017,7 +3164,7 @@ class PharmacyScheduler {
         dayKey,
         activeEmployees,
         this.store,
-        { isManualEdit: false }
+        { isManualEdit: false, isAutoGeneration: true }
       );
 
       daysSchedule[dayKey] = dayObj;
@@ -3275,6 +3422,20 @@ class L2ScheduleValidator {
         });
 
         if (workedDaysCount === 0) return;
+
+        // AVISO DE 6º DIA DE TRABALHO NA SEMANA (Segunda a Domingo, inclusive virada de mês/ano)
+        // Dispara com 6 ou 7 datas distintas trabalhadas, mesmo quando o total de horas estiver <= 40h!
+        if (workedDaysCount >= 6) {
+          warnings.push({
+            code: 'SIXTH_WORK_DAY',
+            severity: 'warning',
+            employeeName: emp.name,
+            weekStart: weekDates[0].dateKey,
+            weekEnd: weekDates[6].dateKey,
+            workedDaysCount,
+            message: `${emp.name} ficará escalado(a) em ${workedDaysCount} dias na semana de ${monBr} a ${sunBr}. A escala 5x2 prevê 5 dias de trabalho.`
+          });
+        }
 
         // Conta como folga APENAS datas explicitamente registradas como folga;
         // férias são tratadas como afastamento para evitar aviso indevido.
@@ -4936,6 +5097,7 @@ class CalendarManager {
       if (!this.draggedWorker) return;
 
       this.hasJustDragged = true;
+      setTimeout(() => { this.hasJustDragged = false; }, 120);
       const targetDateKey = slotEl.dataset.dateKey;
       const targetTurnIndex = parseInt(slotEl.dataset.turnIndex, 10);
 
@@ -4977,37 +5139,36 @@ class CalendarManager {
 
     if (source.dateKey === targetDateKey && source.turnIndex === targetTurnIndex) return;
 
+    const allEmployees = this.store.getEmployees() || [];
     const sourceNormalized = this.normalizeDaySlots(sourceDay.slots);
     const targetNormalized = (source.dateKey === targetDateKey) ? sourceNormalized : this.normalizeDaySlots(targetDay.slots);
 
-    const sourceWorkers = sourceNormalized[source.turnIndex];
-    const targetWorkers = targetNormalized[targetTurnIndex];
+    // 1. Validação atômica ANTES de alterar origem ou destino (impede duplicidade em ambos os dias!)
+    const sim = window.L2ScheduleRules.simulateDragOrSwap({
+      sourceSlots: sourceNormalized,
+      targetSlots: targetNormalized,
+      sourceDateKey: source.dateKey,
+      targetDateKey: targetDateKey,
+      sourceTurnIndex: source.turnIndex,
+      sourceWorkerIndex: source.workerIndex,
+      targetTurnIndex: targetTurnIndex,
+      isGrouping: isGrouping,
+      replaceWorkerIndex: replaceWorkerIndex,
+      employees: allEmployees,
+      store: this.store
+    });
 
-    const movedWorker = sourceWorkers.splice(source.workerIndex, 1)[0] || { employeeName: source.employeeName, color: source.color || 'NORMAL' };
-    this.applyAutoShiftColorOnMove(movedWorker, targetDateKey, targetTurnIndex);
-
-    if (isGrouping || targetWorkers.length === 0) {
-      const alreadyInTarget = targetWorkers.some(w => w.employeeName === movedWorker.employeeName);
-      if (!alreadyInTarget) {
-        targetWorkers.push(movedWorker);
+    if (!sim.ok) {
+      if (sim.reason) {
+        window.app?.showToast(`🚫 ${sim.reason}`, 'error');
       }
-      const msg = targetWorkers.length > 1
-        ? `➕ ${movedWorker.employeeName} adicionado(a) ao ${targetTurnIndex + 1}º Turno!`
-        : `${movedWorker.employeeName} movido(a) para o ${targetTurnIndex + 1}º Turno!`;
-      window.app?.showToast(msg, 'success');
-    } else {
-      const idxToReplace = (replaceWorkerIndex >= 0 && replaceWorkerIndex < targetWorkers.length) ? replaceWorkerIndex : 0;
-      const [targetWorker] = targetWorkers.splice(idxToReplace, 1, movedWorker);
-      if (targetWorker) {
-        this.applyAutoShiftColorOnMove(targetWorker, source.dateKey, source.turnIndex);
-        if (!sourceWorkers.some(w => w.employeeName === targetWorker.employeeName)) {
-          sourceWorkers.push(targetWorker);
-        }
-        window.app?.showToast(`⇄ Substituído: ${movedWorker.employeeName} ⇄ ${targetWorker.employeeName}!`, 'success');
-      }
+      return; // Operação inteira cancelada: origem e destino permanecem 100% intactos!
     }
 
-    const allEmployees = this.store.getEmployees() || [];
+    const { movedWorker, targetWorker, draftSource, draftTarget, isSwap } = sim;
+
+    // 2. Ajusta cores dia útil vs fim de semana (sem alterar folga/férias) e marca plantonista movido como manual
+    this.applyAutoShiftColorOnMove(movedWorker, targetDateKey, targetTurnIndex);
     const movedIsPlant = Boolean(movedWorker && (movedWorker.isPlantonista || window.L2ScheduleRules?.isPlantonistaByName(movedWorker.employeeName, allEmployees)));
     if (movedIsPlant) {
       movedWorker.isPlantonista = true;
@@ -5015,11 +5176,22 @@ class CalendarManager {
       delete movedWorker.autoPlantonista;
     }
 
-    sourceDay.slots = sourceNormalized.map(wList => ({ workers: wList }));
-    if (source.dateKey !== targetDateKey) {
-      targetDay.slots = targetNormalized.map(wList => ({ workers: wList }));
+    if (isSwap && targetWorker) {
+      this.applyAutoShiftColorOnMove(targetWorker, source.dateKey, source.turnIndex);
+      const targetIsPlant = Boolean(targetWorker.isPlantonista || window.L2ScheduleRules?.isPlantonistaByName(targetWorker.employeeName, allEmployees));
+      if (targetIsPlant) {
+        targetWorker.isPlantonista = true;
+        targetWorker.manualPlantonista = true;
+        delete targetWorker.autoPlantonista;
+      }
     }
 
+    sourceDay.slots = draftSource.map(wList => ({ workers: wList }));
+    if (source.dateKey !== targetDateKey) {
+      targetDay.slots = draftTarget.map(wList => ({ workers: wList }));
+    }
+
+    // 3. Reconcilia apenas o próprio plantonista (preservando os turnos escolhidos manualmente para os fixos!)
     if (window.L2ScheduleRules?.reconcileDayObj) {
       const srcRes = window.L2ScheduleRules.reconcileDayObj(
         sourceDay,
@@ -5028,6 +5200,7 @@ class CalendarManager {
         this.store,
         {
           isManualEdit: false,
+          isAutoGeneration: false,
           forceManualRemovedNames: (movedIsPlant && source.dateKey !== targetDateKey) ? [movedWorker.employeeName] : undefined
         }
       );
@@ -5039,27 +5212,40 @@ class CalendarManager {
           targetDateKey,
           allEmployees,
           this.store,
-          { isManualEdit: false }
+          { isManualEdit: false, isAutoGeneration: false }
         );
         schedule.days[targetDateKey] = dstRes.dayObj;
       }
     } else if (window.L2ScheduleRules) {
-      window.L2ScheduleRules.recalculateDayIntervals(sourceNormalized);
+      window.L2ScheduleRules.recalculateDayIntervals(draftSource);
       if (source.dateKey !== targetDateKey) {
-        window.L2ScheduleRules.recalculateDayIntervals(targetNormalized);
+        window.L2ScheduleRules.recalculateDayIntervals(draftTarget);
       }
     }
 
     this.store.saveMonthSchedule(yearMonthKey, schedule);
     this.render();
 
-    // Recalcula avisos informativos na origem e no destino da troca/movimentação
+    if (isSwap && targetWorker) {
+      window.app?.showToast(`⇄ Substituído: ${movedWorker.employeeName} ⇄ ${targetWorker.employeeName}!`, 'success');
+    } else {
+      const targetListLen = schedule.days[targetDateKey]?.slots?.[targetTurnIndex]?.workers?.length || 1;
+      const msg = targetListLen > 1
+        ? `➕ ${movedWorker.employeeName} adicionado(a) ao ${targetTurnIndex + 1}º Turno!`
+        : `${movedWorker.employeeName} movido(a) para o ${targetTurnIndex + 1}º Turno!`;
+      window.app?.showToast(msg, 'success');
+    }
+
+    // 4. Recalcula avisos informativos na origem e no destino (incluindo 6º dia trabalhado!)
     if (window.scheduleValidator) {
       const affectedWarnings = window.scheduleValidator.evaluate({
         allSchedules: this.store.getAllSchedules(),
         targetDateKeys: [source.dateKey, targetDateKey]
       });
-      if (affectedWarnings.length > 0) {
+      const sixthDayWarnings = affectedWarnings.filter(w => w.code === 'SIXTH_WORK_DAY');
+      if (sixthDayWarnings.length > 0) {
+        sixthDayWarnings.forEach(w => window.app?.showToast(`⚠️ ${w.message}`, 'info'));
+      } else if (affectedWarnings.length > 0) {
         window.app?.showToast(`⚠️ ${affectedWarnings.length} aviso(s) detectado(s) após a alteração. Veja o painel abaixo da escala.`, 'info');
       }
     }
@@ -5432,24 +5618,74 @@ class CalendarManager {
         dateKey,
         this.store.getEmployees() || [],
         this.store,
-        { previousDayObj, isManualEdit: true }
+        { previousDayObj, isManualEdit: true, isAutoGeneration: false }
       );
     }
     return { dayObj: rawDraftDay, actions: [], workingFixedCount: 0 };
   }
 
-  buildWarningsHtml(warnings, titleText = 'Avisos da Escala (Informativos)', previewActions = []) {
+  findModalDuplicates(dateKey) {
+    const rules = window.L2ScheduleRules;
+    const byName = new Map();
+    const conflicts = [];
+    const conflictingRows = new Set();
+    const turnNames = ['Abertura', 'Intermediário', 'Fechamento'];
+
+    for (let shiftNum = 1; shiftNum <= 3; shiftNum++) {
+      const container = document.getElementById(`shift-${shiftNum}-workers`);
+      const rows = container ? container.querySelectorAll('.shift-worker-row') : [];
+      rows.forEach(row => {
+        row.classList.remove('row-duplicate-conflict');
+        const name = row.querySelector('.worker-name-select')?.value?.trim();
+        if (!name) return;
+        const color = row.querySelector('.worker-color-select')?.value || 'NORMAL';
+        const isVac = row.dataset.isVacation === 'true';
+        const isOff = (color === 'GREEN') && !isVac;
+        const norm = rules ? rules.normalizeName(name) : name.toUpperCase();
+        const label = isVac ? 'Férias' : (isOff ? 'Folga' : turnNames[shiftNum - 1]);
+        if (!byName.has(norm)) byName.set(norm, []);
+        byName.get(norm).push({ name, shiftNum, label, row });
+      });
+    }
+
+    const brDate = (rules && dateKey) ? rules.formatDateBrShort(dateKey) : (dateKey || '');
+    byName.forEach(entries => {
+      if (entries.length >= 2) {
+        entries.forEach(e => conflictingRows.add(e.row));
+        const places = entries.map(e => e.label).join(' e ');
+        conflicts.push({
+          code: 'DUPLICATE_IN_DAY',
+          severity: 'error',
+          employeeName: entries[0].name,
+          dateKey,
+          message: `${entries[0].name} aparece ${entries.length} vezes em ${brDate} (${places}). Cada funcionário só pode constar uma vez por data — corrija para salvar.`
+        });
+      }
+    });
+
+    conflictingRows.forEach(r => r.classList.add('row-duplicate-conflict'));
+    return conflicts;
+  }
+
+  buildWarningsHtml(warnings, titleText = 'Avisos da Escala (Informativos)', previewActions = [], blockingErrors = []) {
+    const hasBlocking = Array.isArray(blockingErrors) && blockingErrors.length > 0;
     const hasWarnings = Array.isArray(warnings) && warnings.length > 0;
     const hasActions = Array.isArray(previewActions) && previewActions.length > 0;
-    if (!hasWarnings && !hasActions) return '';
+    if (!hasBlocking && !hasWarnings && !hasActions) return '';
 
     const iconByCode = {
+      DUPLICATE_IN_DAY: '🚫',
+      SIXTH_WORK_DAY: '📆',
       CONSECUTIVE_SUNDAYS: '📅',
       LOW_DAYS_OFF: '🛌',
       WEEKLY_OVERTIME: '⏱️',
       UNCOVERED_TURNS: '🚨',
       REINFORCEMENT_NEEDED: '🛡️'
     };
+
+    const blockingHtml = (blockingErrors || []).map(err =>
+      `<div class="schedule-warning-item warn-item-error"><span class="warn-icon">🚫</span><span class="warn-text"><strong>Conflito bloqueante:</strong> ${err.message}</span></div>`
+    ).join('');
 
     const actionsHtml = (previewActions || []).map(act => {
       if (act.type === 'AUTO_ADD') {
@@ -5467,13 +5703,17 @@ class CalendarManager {
       return `<div class="schedule-warning-item ${sevClass}"><span class="warn-icon">${icon}</span><span class="warn-text">${w.message}</span></div>`;
     }).join('');
 
-    const totalCount = (warnings?.length || 0) + (previewActions?.length || 0);
+    const totalCount = (blockingErrors?.length || 0) + (warnings?.length || 0) + (previewActions?.length || 0);
+    const subMsg = hasBlocking
+      ? 'Corrija a duplicidade acima para habilitar o salvamento'
+      : 'Informativo — você pode salvar ou cancelar sem alterar a escala';
+
     return `
       <div class="schedule-warnings-header">
-        <strong>⚠️ ${titleText} (${totalCount})</strong>
-        <span class="schedule-warnings-sub">Informativo — você pode salvar ou cancelar sem alterar a escala</span>
+        <strong>${hasBlocking ? '🚫' : '⚠️'} ${titleText} (${totalCount})</strong>
+        <span class="schedule-warnings-sub">${subMsg}</span>
       </div>
-      <div class="schedule-warnings-list">${actionsHtml}${itemsHtml}</div>
+      <div class="schedule-warnings-list">${blockingHtml}${actionsHtml}${itemsHtml}</div>
     `;
   }
 
@@ -5481,6 +5721,8 @@ class CalendarManager {
     const box = document.getElementById('edit-slot-live-warnings');
     const dateKey = document.getElementById('edit-slot-date')?.value;
     if (!box || !dateKey || !window.scheduleValidator) return;
+
+    const modalDuplicates = this.findModalDuplicates(dateKey);
 
     const yearMonthKey = dateKey.slice(0, 7);
     const allSchedules = JSON.parse(JSON.stringify(this.store.getAllSchedules() || {}));
@@ -5498,12 +5740,12 @@ class CalendarManager {
       targetDateKeys: [dateKey]
     });
 
-    if (warnings.length === 0 && (!reconciled.actions || reconciled.actions.length === 0)) {
+    if (modalDuplicates.length === 0 && warnings.length === 0 && (!reconciled.actions || reconciled.actions.length === 0)) {
       box.classList.add('hidden');
       box.innerHTML = '';
     } else {
       box.classList.remove('hidden');
-      box.innerHTML = this.buildWarningsHtml(warnings, 'Prévia e Avisos antes de salvar', reconciled.actions);
+      box.innerHTML = this.buildWarningsHtml(warnings, 'Prévia e Avisos antes de salvar', reconciled.actions, modalDuplicates);
     }
   }
 
@@ -5540,6 +5782,14 @@ class CalendarManager {
   saveSlotEdit() {
     const dateKey = document.getElementById('edit-slot-date')?.value;
     if (!dateKey) return;
+
+    // Validação bloqueante de duplicidade na mesma data dentro do modal de edição
+    const modalDuplicates = this.findModalDuplicates(dateKey);
+    if (modalDuplicates.length > 0) {
+      this.refreshEditModalLiveWarnings();
+      window.app?.showToast(`🚫 ${modalDuplicates[0].message}`, 'error');
+      return;
+    }
 
     const yearMonthKey = this.getYearMonthKey();
     let schedule = this.store.getMonthSchedule(yearMonthKey) || this.getEmptyMonthSchedule(this.currentYear, this.currentMonth);
