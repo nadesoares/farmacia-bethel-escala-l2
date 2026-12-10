@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=13.4">
+  <link rel="stylesheet" href="css/style.css?v=13.5">
   <link rel="stylesheet" href="css/print.css?v=10.1" media="print">
 </head>
 <body>
@@ -299,19 +299,28 @@
       </div>
     </div>
 
+    <!-- Summary Bar: Resumo Mensal (Calendário) / Resumo da Semana (Detalhado) — EXCLUSIVO ADMIN (acima dos avisos) -->
+    <div id="admin-summary-bar" class="summary-bar-minimal no-print admin-only hidden">
+      <div class="summary-bar-top-row">
+        <div class="summary-label-group">
+          <div class="summary-label">
+            <i data-lucide="bar-chart-2"></i>
+            <span id="summary-bar-title">Resumo Mensal:</span>
+          </div>
+          <span id="summary-incomplete-badge" class="summary-incomplete-badge hidden">Semana incompleta • Totais parciais</span>
+          <button type="button" id="btn-clear-summary-highlight" class="summary-clear-filter-btn hidden" title="Voltar à visão de toda a equipe">
+            ✕ Toda a equipe
+          </button>
+        </div>
+        <div id="monthly-stats-grid" class="minimal-stats-row">
+          <!-- Rendered dynamically -->
+        </div>
+      </div>
+      <div id="summary-hours-detail-bar" class="summary-hours-detail-bar hidden" role="status" aria-live="polite"></div>
+    </div>
+
     <!-- Painel de Avisos Informativos da Escala 5x2 (EXCLUSIVO NO MODO ADMIN) -->
     <div id="admin-schedule-warnings-panel" class="admin-warnings-panel no-print admin-only hidden" role="status" aria-live="polite"></div>
-
-    <!-- Monthly Summary Bar (EXCLUSIVO NO MODO ADMIN) -->
-    <div id="admin-summary-bar" class="summary-bar-minimal no-print admin-only hidden">
-      <div class="summary-label">
-        <i data-lucide="bar-chart-2"></i>
-        <span>Resumo Mensal:</span>
-      </div>
-      <div id="monthly-stats-grid" class="minimal-stats-row">
-        <!-- Rendered dynamically -->
-      </div>
-    </div>
 
   </main>
 
@@ -1802,7 +1811,7 @@ const L2ScheduleRules = {
   STORE_ID: 'loja2',
   REGIME: '5x2',
   EFFECTIVE_FROM: '2026-12',
-  WEEKLY_LIMIT_MINUTES: 40 * 60, // 2400 minutos (40h00 exatas não disparam aviso; 40h01 dispara)
+  WEEKLY_LIMIT_MINUTES: 42 * 60, // 2520 minutos (42h00 exatas ficam normais; 42h01 dispara aviso para fixos)
   WEEKDAY_NAMES: ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'],
 
   normalizeName(name) {
@@ -2085,6 +2094,12 @@ const L2ScheduleRules = {
   },
 
   DEFAULT_OPERATING_HOURS: { start: '07:00', end: '22:00' },
+
+  formatExcessMinutesLabel(excessMinutes) {
+    const mins = Math.max(0, Math.round(Number(excessMinutes) || 0));
+    if (mins < 60) return `${mins} min`;
+    return this.formatMinutesToLabel(mins);
+  },
 
   formatMinutesToHHMM(totalMinutes) {
     if (totalMinutes === null || totalMinutes === undefined || !Number.isFinite(totalMinutes)) return '';
@@ -3774,9 +3789,11 @@ class L2ScheduleValidator {
         // Conta como folga APENAS datas explicitamente registradas como folga;
         // férias são tratadas como afastamento para evitar aviso indevido.
         // Dias já gerados sem atribuição NÃO completam as duas folgas do 5x2!
+        // Se parte da semana ainda não tiver escala gerada, não acusa falta de folga com base nesses dias não gerados.
         const effectiveRestCount = explicitOffDates.length + vacationDates.length;
+        const canStillReachTwoOff = (ungeneratedDates.length > 0 && unassignedDates.length === 0 && (effectiveRestCount + ungeneratedDates.length) >= 2);
 
-        if (effectiveRestCount < 2) {
+        if (effectiveRestCount < 2 && !canStillReachTwoOff) {
           const folgasNum = explicitOffDates.length;
           const folgasTxt = folgasNum === 0
             ? 'nenhuma das 2 folgas (0 de 2)'
@@ -3803,10 +3820,9 @@ class L2ScheduleValidator {
             message += ` Semana incompleta: parte da semana (${rangeText}) ainda não foi gerada.`;
           }
 
-          const isOnlyIncomplete = (unassignedDates.length === 0 && ungeneratedDates.length > 0 && workedDaysCount < 6);
           warnings.push({
             code: 'LOW_DAYS_OFF',
-            severity: (folgasNum === 0 && !isOnlyIncomplete) ? 'error' : 'warning',
+            severity: (folgasNum === 0 && ungeneratedDates.length === 0) ? 'error' : 'warning',
             employeeName: emp.name,
             weekStart: weekDates[0].dateKey,
             weekEnd: weekDates[6].dateKey,
@@ -3819,11 +3835,11 @@ class L2ScheduleValidator {
           });
         }
 
-        // AVISO C: Mais de 40h na semana (2400 min = 40h00 OK; 2401 min = 40h01 avisa!)
+        // AVISO C: Mais de 42h na semana para fixos (2520 min = 42h00 normal; 2521 min = 42h01 avisa!)
         if (weekNetMinutes > L2ScheduleRules.WEEKLY_LIMIT_MINUTES) {
           const excessMinutes = weekNetMinutes - L2ScheduleRules.WEEKLY_LIMIT_MINUTES;
           const totalLabel = L2ScheduleRules.formatMinutesToLabel(weekNetMinutes);
-          const excessLabel = L2ScheduleRules.formatMinutesToLabel(excessMinutes);
+          const excessLabel = L2ScheduleRules.formatExcessMinutesLabel(excessMinutes);
           warnings.push({
             code: 'WEEKLY_OVERTIME',
             severity: 'error',
@@ -3832,10 +3848,26 @@ class L2ScheduleValidator {
             weekEnd: weekDates[6].dateKey,
             totalMinutes: weekNetMinutes,
             excessMinutes,
-            message: `${emp.name} está escalado(a) para ${totalLabel} na semana de ${monBr} a ${sunBr}, ${excessLabel} acima das 40h.`
+            message: `${emp.name} está escalado(a) para ${totalLabel} na semana de ${monBr} a ${sunBr}, ${excessLabel} acima das 42h.`
           });
         }
       });
+
+      const ungenInWeek = weekDates.filter(wd => !this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      const genInWeek = weekDates.filter(wd => this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      if (ungenInWeek.length > 0 && genInWeek.length > 0) {
+        const firstUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[0].dateKey);
+        const lastUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[ungenInWeek.length - 1].dateKey);
+        const rangeText = firstUng === lastUng ? firstUng : `${firstUng} a ${lastUng}`;
+        warnings.push({
+          code: 'INCOMPLETE_WEEK',
+          severity: 'warning',
+          weekStart: weekDates[0].dateKey,
+          weekEnd: weekDates[6].dateKey,
+          ungeneratedDates: ungenInWeek.map(wd => wd.dateKey),
+          message: `Semana incompleta (${monBr} a ${sunBr}): parte da semana (${rangeText}) ainda não foi gerada — totais parciais.`
+        });
+      }
     });
 
     // =========================================================================
@@ -4022,6 +4054,8 @@ class CalendarManager {
     this.currentMonth = now.getMonth() + 1;
     this.activeView = 'calendar';
     this.detailedAnchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    this.highlightedEmployee = null;
+    this.openHoursDetailEmp = null;
     this.draggedWorker = null;
     this.hasJustDragged = false;
     this.init();
@@ -4324,6 +4358,7 @@ class CalendarManager {
     document.getElementById('btn-prev-week')?.addEventListener('click', () => this.changeDetailedWeek(-1));
     document.getElementById('btn-next-week')?.addEventListener('click', () => this.changeDetailedWeek(1));
     document.getElementById('btn-current-week')?.addEventListener('click', () => this.goToCurrentDetailedWeek());
+    document.getElementById('btn-clear-summary-highlight')?.addEventListener('click', () => this.toggleSummaryEmployeeHighlight(null));
     document.getElementById('cloud-sync-indicator')?.addEventListener('click', () => {
       window.syncManager?.pullFromCloud(false);
     });
@@ -4959,7 +4994,6 @@ class CalendarManager {
 
     this.renderCalendarGrid(schedule);
     this.renderFilterOptions();
-    this.renderMonthlyStats(schedule);
     this.renderHolidaysFooter();
     this.renderCampaignsFooter();
     this.renderBirthdaysFooter();
@@ -4988,6 +5022,8 @@ class CalendarManager {
     if (this.activeView === 'detailed') {
       this.renderDetailedWeekView();
     }
+    this.renderMonthlyStats(schedule);
+    this.applyEmployeeHighlightToViews();
     this.renderAdminWarningsPanel();
     this.measureAndSyncMobileColumnWidths();
 
@@ -6208,6 +6244,7 @@ class CalendarManager {
       PHARMACY_NO_COVERAGE: '🕒',
       SIXTH_WORK_DAY: '📆',
       CONSECUTIVE_SUNDAYS: '📅',
+      INCOMPLETE_WEEK: '📋',
       LOW_DAYS_OFF: '🛌',
       WEEKLY_OVERTIME: '⏱️',
       UNCOVERED_TURNS: '🚨',
@@ -6406,11 +6443,10 @@ class CalendarManager {
 
     if (calEl) calEl.classList.toggle('hidden', nextView !== 'calendar');
     if (detEl) detEl.classList.toggle('hidden', nextView !== 'detailed');
-    if (summaryEl && nextView === 'detailed') {
-      summaryEl.classList.add('hidden');
-    } else if (summaryEl && this.store.isAdmin()) {
-      summaryEl.classList.remove('hidden');
+    if (summaryEl) {
+      summaryEl.classList.toggle('hidden', !this.store.isAdmin());
     }
+    this.openHoursDetailEmp = null;
 
     if (tabCal) {
       tabCal.classList.toggle('active', nextView === 'calendar');
@@ -6730,66 +6766,452 @@ class CalendarManager {
   }
 
   highlightEmployee(employeeName) {
-    const workerChips = document.querySelectorAll('.calendar-day-cell .worker-chip');
-    if (employeeName === 'ALL' || !employeeName) {
-      workerChips.forEach(chip => chip.classList.remove('highlighted', 'dimmed'));
+    this.highlightedEmployee = (!employeeName || employeeName === 'ALL') ? null : employeeName;
+    this.applyEmployeeHighlightToViews();
+    this.syncSummaryHighlightChips();
+  }
+
+  toggleSummaryEmployeeHighlight(employeeName) {
+    if (!employeeName) {
+      this.highlightedEmployee = null;
+    } else {
+      const same = this.highlightedEmployee && (window.L2ScheduleRules
+        ? window.L2ScheduleRules.normalizeName(this.highlightedEmployee) === window.L2ScheduleRules.normalizeName(employeeName)
+        : this.highlightedEmployee.toUpperCase() === employeeName.toUpperCase());
+      this.highlightedEmployee = same ? null : employeeName;
+    }
+    const filterSelect = document.getElementById('filter-employee');
+    if (filterSelect) filterSelect.value = this.highlightedEmployee || 'ALL';
+    this.applyEmployeeHighlightToViews();
+    this.syncSummaryHighlightChips();
+  }
+
+  applyEmployeeHighlightToViews() {
+    const targetNorm = this.highlightedEmployee
+      ? (window.L2ScheduleRules ? window.L2ScheduleRules.normalizeName(this.highlightedEmployee) : this.highlightedEmployee.toUpperCase())
+      : null;
+
+    // 1. Aba Calendário (mensal)
+    const dayCells = document.querySelectorAll('.calendar-day-cell');
+    dayCells.forEach(cell => {
+      const chips = cell.querySelectorAll('.worker-chip');
+      let cellHasTarget = false;
+      chips.forEach(chip => {
+        if (!targetNorm) {
+          chip.classList.remove('highlighted', 'dimmed');
+          return;
+        }
+        const chipNorm = window.L2ScheduleRules ? window.L2ScheduleRules.normalizeName(chip.dataset.emp) : (chip.dataset.emp || '').toUpperCase();
+        if (chipNorm === targetNorm) {
+          chip.classList.add('highlighted');
+          chip.classList.remove('dimmed');
+          cellHasTarget = true;
+        } else {
+          chip.classList.remove('highlighted');
+          chip.classList.add('dimmed');
+        }
+      });
+      cell.classList.toggle('day-has-highlighted-emp', Boolean(targetNorm && cellHasTarget));
+    });
+
+    // 2. Aba Detalhado (semanal)
+    const detCards = document.querySelectorAll('#detailed-week-grid .detailed-day-card');
+    detCards.forEach(card => {
+      const wCards = card.querySelectorAll('.detailed-worker-card');
+      let dayHasTarget = false;
+      wCards.forEach(wc => {
+        if (!targetNorm) {
+          wc.classList.remove('is-highlighted', 'is-dimmed');
+          return;
+        }
+        const wcNorm = window.L2ScheduleRules ? window.L2ScheduleRules.normalizeName(wc.dataset.emp) : (wc.dataset.emp || '').toUpperCase();
+        if (wcNorm === targetNorm) {
+          wc.classList.add('is-highlighted');
+          wc.classList.remove('is-dimmed');
+          dayHasTarget = true;
+        } else {
+          wc.classList.remove('is-highlighted');
+          wc.classList.add('is-dimmed');
+        }
+      });
+      card.classList.toggle('day-has-highlighted-emp', Boolean(targetNorm && dayHasTarget));
+    });
+  }
+
+  syncSummaryHighlightChips() {
+    const targetNorm = this.highlightedEmployee
+      ? (window.L2ScheduleRules ? window.L2ScheduleRules.normalizeName(this.highlightedEmployee) : this.highlightedEmployee.toUpperCase())
+      : null;
+
+    document.querySelectorAll('#monthly-stats-grid .stat-chip-pill').forEach(chip => {
+      const empNorm = window.L2ScheduleRules ? window.L2ScheduleRules.normalizeName(chip.dataset.emp) : (chip.dataset.emp || '').toUpperCase();
+      chip.classList.toggle('is-selected', Boolean(targetNorm && empNorm === targetNorm));
+      chip.classList.toggle('is-muted', Boolean(targetNorm && empNorm !== targetNorm));
+      chip.setAttribute('aria-pressed', Boolean(targetNorm && empNorm === targetNorm) ? 'true' : 'false');
+    });
+
+    const clearBtn = document.getElementById('btn-clear-summary-highlight');
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', !targetNorm);
+    }
+  }
+
+  renderHoursDetailBar(detailPayload) {
+    const detailBar = document.getElementById('summary-hours-detail-bar');
+    if (!detailBar) return;
+    if (!detailPayload) {
+      detailBar.classList.add('hidden');
+      detailBar.classList.remove('is-over-limit');
+      detailBar.innerHTML = '';
       return;
     }
-    workerChips.forEach(chip => {
-      if (chip.dataset.emp === employeeName) {
-        chip.classList.add('highlighted');
-        chip.classList.remove('dimmed');
-      } else {
-        chip.classList.remove('highlighted');
-        chip.classList.add('dimmed');
-      }
+
+    detailBar.classList.remove('hidden');
+    detailBar.classList.toggle('is-over-limit', Boolean(detailPayload.isOverLimit));
+    detailBar.innerHTML = `
+      <div class="hours-detail-content">
+        <span class="hours-detail-icon">${detailPayload.isOverLimit ? '⚠️' : '⏱️'}</span>
+        <span class="hours-detail-text">
+          <strong>${detailPayload.empName}</strong>: ${detailPayload.summaryLine}
+        </span>
+      </div>
+      <button type="button" class="hours-detail-close" aria-label="Fechar detalhe das horas">✕</button>
+    `;
+    detailBar.querySelector('.hours-detail-close')?.addEventListener('click', () => {
+      this.openHoursDetailEmp = null;
+      this.renderHoursDetailBar(null);
+      document.querySelectorAll('#monthly-stats-grid .stat-hours-trigger').forEach(b => b.classList.remove('is-detail-open'));
     });
   }
 
   renderMonthlyStats(schedule) {
+    const summaryBar = document.getElementById('admin-summary-bar');
     const statsContainer = document.getElementById('monthly-stats-grid');
+    const titleEl = document.getElementById('summary-bar-title');
+    const incompleteBadge = document.getElementById('summary-incomplete-badge');
     if (!statsContainer) return;
+
+    if (summaryBar) {
+      summaryBar.classList.toggle('hidden', !this.store.isAdmin());
+    }
+    if (!this.store.isAdmin()) {
+      this.renderHoursDetailBar(null);
+      return;
+    }
+
     statsContainer.innerHTML = '';
+    const rules = window.L2ScheduleRules;
+    const validator = window.scheduleValidator;
+
+    if (this.activeView === 'detailed') {
+      this.renderWeeklySummaryStats(statsContainer, titleEl, incompleteBadge, rules, validator);
+    } else {
+      this.renderMonthlySummaryStats(schedule, statsContainer, titleEl, incompleteBadge, rules);
+    }
+
+    this.syncSummaryHighlightChips();
+  }
+
+  renderMonthlySummaryStats(schedule, statsContainer, titleEl, incompleteBadge, rules) {
+    if (titleEl) titleEl.textContent = 'Resumo Mensal:';
+    if (incompleteBadge) incompleteBadge.classList.add('hidden');
+    this.openHoursDetailEmp = null;
+    this.renderHoursDetailBar(null);
 
     const yearMonthKey = this.getYearMonthKey();
     const monthEmployees = this.store.getMonthEmployees(yearMonthKey);
-    const counts = {};
-    monthEmployees.forEach(emp => { counts[emp.name] = { totalShifts: 0, emp }; });
+    const counts = new Map();
+    monthEmployees.forEach(emp => {
+      const norm = rules ? rules.normalizeName(emp.name) : emp.name.toUpperCase();
+      counts.set(norm, {
+        emp,
+        isPlantonista: Boolean(rules?.isPlantonista(emp)),
+        workedDates: new Set(),
+        offDates: new Set(),
+        vacationDates: new Set()
+      });
+    });
 
-    if (schedule && schedule.days) {
-      Object.entries(schedule.days).forEach(([dateKey, day]) => {
-        if (day && day.slots) {
-          const normalized = this.normalizeDaySlots(day.slots);
-          const vacEmpsOnDay = this.store.getEmployeesOnVacationOnDate ? this.store.getEmployeesOnVacationOnDate(dateKey) : [];
-          const vacNamesOnDay = new Set(vacEmpsOnDay.map(e => (e.name || '').trim().toUpperCase()));
-          const dayEmpsWorked = new Set();
-          normalized.forEach(turnWorkers => {
-            turnWorkers.forEach(w => {
-              const cleanWName = (w.employeeName || '').trim().toUpperCase();
-              // Folga (cor GREEN) e Férias (isVacation / período de férias) NÃO contam como dia de trabalho
-              if (w.employeeName && counts[w.employeeName] && w.color !== 'GREEN' && !w.isDayOff && !w.isVacation && !vacNamesOnDay.has(cleanWName)) {
-                if (!dayEmpsWorked.has(w.employeeName)) {
-                  dayEmpsWorked.add(w.employeeName);
-                  counts[w.employeeName].totalShifts++;
-                }
-              }
-            });
+    const [y, m] = yearMonthKey.split('-').map(Number);
+    const totalDays = new Date(y, m, 0).getDate();
+    for (let d = 1; d <= totalDays; d++) {
+      const dk = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const day = schedule?.days?.[dk];
+      const normalized = day?.slots ? this.normalizeDaySlots(day.slots) : [[], [], []];
+
+      monthEmployees.forEach(emp => {
+        const norm = rules ? rules.normalizeName(emp.name) : emp.name.toUpperCase();
+        const stat = counts.get(norm);
+        if (!stat) return;
+        const onVacCalendar = Boolean(this.store.isEmployeeOnVacationOnDate?.(emp, dk));
+        let worked = false;
+        let explicitOff = false;
+        let markedVac = onVacCalendar;
+
+        for (let t = 0; t < 3; t++) {
+          normalized[t].forEach(w => {
+            if (!w || !w.employeeName) return;
+            const wNorm = rules ? rules.normalizeName(w.employeeName) : w.employeeName.toUpperCase();
+            if (wNorm !== norm) return;
+            if (rules ? rules.isWorkerVacation(w) : Boolean(w.isVacation)) {
+              markedVac = true;
+            } else if (rules ? rules.isWorkerDayOff(w) : (w.color === 'GREEN' || Boolean(w.isDayOff))) {
+              explicitOff = true;
+            } else {
+              worked = true;
+            }
           });
+        }
+
+        if (worked && !onVacCalendar) {
+          stat.workedDates.add(dk);
+        } else if (markedVac) {
+          stat.vacationDates.add(dk);
+        } else if (explicitOff) {
+          stat.offDates.add(dk);
         }
       });
     }
 
     monthEmployees.forEach(emp => {
-      const stat = counts[emp.name] || { totalShifts: 0, emp };
+      const norm = rules ? rules.normalizeName(emp.name) : emp.name.toUpperCase();
+      const stat = counts.get(norm);
+      const workedCount = stat ? stat.workedDates.size : 0;
+      const offCount = stat ? stat.offDates.size : 0;
+      const vacCount = stat ? stat.vacationDates.size : 0;
+      const showOffBadge = !stat?.isPlantonista || offCount > 0;
+
       const chip = document.createElement('div');
-      chip.className = 'stat-chip-pill';
+      chip.className = 'stat-chip-pill stat-chip-interactive';
+      chip.dataset.emp = emp.name;
+      chip.setAttribute('role', 'button');
+      chip.setAttribute('tabindex', '0');
+      chip.title = `Clique para destacar os dias de ${emp.name}`;
+
+      const daysLabel = workedCount === 1 ? '1 dia' : `${workedCount} dias`;
+      const offLabel = offCount === 1 ? '1 folga' : `${offCount} folgas`;
+
       chip.innerHTML = `
-        <span class="stat-chip-dot" style="background-color: ${emp.color || '#10b981'};"></span>
-        <span>${emp.name}:</span>
-        <span class="stat-chip-badge">${stat.totalShifts} dias</span>
+        <span class="stat-chip-person">
+          <span class="stat-chip-dot" style="background-color: ${emp.color || '#10b981'};"></span>
+          <span class="stat-chip-name">${emp.name}</span>
+        </span>
+        <span class="stat-chip-badges">
+          <span class="stat-chip-badge stat-badge-days">${daysLabel}</span>
+          ${showOffBadge ? `<span class="stat-chip-badge stat-badge-off">${offLabel}</span>` : ''}
+          ${vacCount > 0 ? '<span class="stat-chip-badge stat-badge-vac">Férias</span>' : ''}
+        </span>
       `;
+
+      chip.addEventListener('click', () => this.toggleSummaryEmployeeHighlight(emp.name));
+      chip.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.toggleSummaryEmployeeHighlight(emp.name);
+        }
+      });
+
       statsContainer.appendChild(chip);
     });
+  }
+
+  renderWeeklySummaryStats(statsContainer, titleEl, incompleteBadge, rules, validator) {
+    const weekDates = this.getDetailedWeekDates();
+    const allSchedules = this.store.getAllSchedules() || {};
+    const limitMinutes = rules?.WEEKLY_LIMIT_MINUTES || (42 * 60);
+
+    let generatedDaysCount = 0;
+    let ungeneratedDaysCount = 0;
+    weekDates.forEach(wd => {
+      const ym = wd.yearMonthKey;
+      const hasMonth = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(allSchedules[ym]?.days);
+      if (hasMonth) generatedDaysCount++;
+      else ungeneratedDaysCount++;
+    });
+
+    const isIncompleteWeek = (ungeneratedDaysCount > 0);
+    if (titleEl) {
+      titleEl.textContent = isIncompleteWeek ? 'Resumo da Semana (Parcial):' : 'Resumo da Semana:';
+    }
+    if (incompleteBadge) {
+      incompleteBadge.classList.toggle('hidden', !isIncompleteWeek);
+      incompleteBadge.textContent = generatedDaysCount === 0
+        ? 'Semana ainda não gerada'
+        : `Semana incompleta (${generatedDaysCount}/7 dias) • Totais parciais`;
+    }
+
+    // Lista de colaboradores ativos + eventuais colaboradores já escalados nesta semana
+    const activeEmps = this.store.getActiveEmployees() || [];
+    const empByNorm = new Map();
+    const orderedEmps = [];
+    activeEmps.forEach(emp => {
+      const norm = rules ? rules.normalizeName(emp.name) : emp.name.toUpperCase();
+      if (!empByNorm.has(norm)) {
+        empByNorm.set(norm, emp);
+        orderedEmps.push(emp);
+      }
+    });
+
+    const allEmps = this.store.getEmployees() || [];
+    weekDates.forEach(wd => {
+      const day = allSchedules[wd.yearMonthKey]?.days?.[wd.dateKey];
+      if (!day?.slots) return;
+      this.normalizeDaySlots(day.slots).forEach(list => {
+        list.forEach(w => {
+          if (!w?.employeeName) return;
+          const norm = rules ? rules.normalizeName(w.employeeName) : w.employeeName.toUpperCase();
+          if (!empByNorm.has(norm)) {
+            const found = allEmps.find(e => (rules ? rules.normalizeName(e.name) : e.name.toUpperCase()) === norm)
+              || { name: w.employeeName, color: '#64748b', role: w.isPlantonista ? 'Plantonista' : 'Balconista' };
+            empByNorm.set(norm, found);
+            orderedEmps.push(found);
+          }
+        });
+      });
+    });
+
+    let activeDetailPayload = null;
+
+    orderedEmps.forEach(emp => {
+      const norm = rules ? rules.normalizeName(emp.name) : emp.name.toUpperCase();
+      const isPlant = Boolean(rules?.isPlantonista(emp));
+
+      let totalNetMinutes = 0;
+      let workedDays = 0;
+      let explicitOffDays = 0;
+      let vacationDays = 0;
+      let unassignedDays = 0;
+      let empUngeneratedDays = 0;
+
+      weekDates.forEach(wd => {
+        const ym = wd.yearMonthKey;
+        const monthGen = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(allSchedules[ym]?.days);
+        const day = allSchedules[ym]?.days?.[wd.dateKey];
+        const normalized = day?.slots ? this.normalizeDaySlots(day.slots) : [[], [], []];
+        const onVacCalendar = Boolean(this.store.isEmployeeOnVacationOnDate?.(emp, wd.dateKey));
+
+        let workedToday = false;
+        let offToday = false;
+        let vacToday = onVacCalendar;
+        let dayMinutes = 0;
+
+        for (let t = 0; t < 3; t++) {
+          normalized[t].forEach(w => {
+            if (!w?.employeeName) return;
+            const wNorm = rules ? rules.normalizeName(w.employeeName) : w.employeeName.toUpperCase();
+            if (wNorm !== norm) return;
+            if (rules ? rules.isWorkerVacation(w) : Boolean(w.isVacation)) {
+              vacToday = true;
+            } else if (rules ? rules.isWorkerDayOff(w) : (w.color === 'GREEN' || Boolean(w.isDayOff))) {
+              offToday = true;
+            } else {
+              workedToday = true;
+              dayMinutes += rules ? rules.computeWorkerNetMinutes(w, t) : 480;
+            }
+          });
+        }
+
+        if (workedToday && !onVacCalendar) {
+          workedDays++;
+          totalNetMinutes += dayMinutes;
+        } else if (vacToday) {
+          vacationDays++;
+        } else if (offToday) {
+          explicitOffDays++;
+        } else if (monthGen) {
+          unassignedDays++;
+        } else {
+          empUngeneratedDays++;
+        }
+      });
+
+      const hoursLabel = rules ? rules.formatMinutesToLabel(totalNetMinutes) : `${Math.round(totalNetMinutes / 60)}h`;
+      const isOverLimit = !isPlant && (totalNetMinutes > limitMinutes);
+      const excessMinutes = isOverLimit ? (totalNetMinutes - limitMinutes) : 0;
+      const excessText = isOverLimit && rules ? `${rules.formatExcessMinutesLabel(excessMinutes)} acima do limite` : '';
+
+      // Não acusa falta de folga com base em dias ainda não gerados!
+      const effectiveRest = explicitOffDays + vacationDays;
+      const canStillReachTwoOff = (empUngeneratedDays > 0 && unassignedDays === 0 && (effectiveRest + empUngeneratedDays) >= 2);
+      const hasMissingDayOff = !isPlant && generatedDaysCount > 0 && workedDays > 0 && effectiveRest < 2 && !canStillReachTwoOff;
+      const showOffBadge = (!isPlant && !(vacationDays > 0 && explicitOffDays === 0)) || explicitOffDays > 0;
+
+      // Detalhe das horas ("Limite de aviso: 42h", e se passar: "30 min acima do limite")
+      let detailSummaryLine = '';
+      let hoursTitleAttr = '';
+      if (isPlant) {
+        detailSummaryLine = `${hoursLabel} trabalhadas em plantões nesta semana${isIncompleteWeek ? ' (parcial — semana incompleta)' : ''}.`;
+        hoursTitleAttr = `Plantonista: ${hoursLabel} em plantões na semana`;
+      } else if (isOverLimit) {
+        detailSummaryLine = `${hoursLabel} trabalhadas • Limite de aviso: 42h • <strong>${excessText}</strong>${isIncompleteWeek ? ' (parcial)' : ''}`;
+        hoursTitleAttr = `Limite de aviso: 42h — ${excessText}`;
+      } else {
+        const partialNote = isIncompleteWeek ? ' • Totais parciais (semana incompleta)' : '';
+        detailSummaryLine = `${hoursLabel} trabalhadas • Limite de aviso: 42h (dentro do limite)${partialNote}`;
+        hoursTitleAttr = `Limite de aviso: 42h — ${hoursLabel} trabalhadas${isIncompleteWeek ? ' (parcial)' : ''}`;
+      }
+
+      const detailPayload = {
+        empName: emp.name,
+        isOverLimit,
+        summaryLine: detailSummaryLine
+      };
+
+      const isThisDetailOpen = Boolean(this.openHoursDetailEmp && (rules ? rules.normalizeName(this.openHoursDetailEmp) === norm : this.openHoursDetailEmp.toUpperCase() === norm));
+      if (isThisDetailOpen) activeDetailPayload = detailPayload;
+
+      const chip = document.createElement('div');
+      chip.className = 'stat-chip-pill stat-chip-interactive';
+      chip.dataset.emp = emp.name;
+      chip.setAttribute('role', 'button');
+      chip.setAttribute('tabindex', '0');
+      chip.title = `Toque no nome para destacar os dias de ${emp.name}`;
+
+      const offLabel = explicitOffDays === 1 ? '1 folga' : `${explicitOffDays} folgas`;
+      const hoursBadgeCls = isOverLimit ? 'stat-badge-danger' : 'stat-badge-hours';
+      const offBadgeCls = hasMissingDayOff ? 'stat-badge-warn' : 'stat-badge-off';
+
+      chip.innerHTML = `
+        <span class="stat-chip-person">
+          <span class="stat-chip-dot" style="background-color: ${emp.color || '#10b981'};"></span>
+          <span class="stat-chip-name">${emp.name}</span>
+        </span>
+        <span class="stat-chip-badges">
+          <button type="button" class="stat-chip-badge ${hoursBadgeCls} stat-hours-trigger ${isThisDetailOpen ? 'is-detail-open' : ''}" title="${hoursTitleAttr}" aria-label="${hoursTitleAttr}" data-emp="${emp.name}">${hoursLabel}${isIncompleteWeek ? '*' : ''}</button>
+          ${showOffBadge ? `<span class="stat-chip-badge ${offBadgeCls}">${offLabel}</span>` : ''}
+          ${vacationDays > 0 ? '<span class="stat-chip-badge stat-badge-vac">Férias</span>' : ''}
+        </span>
+      `;
+
+      // Tocar/clicar no selo de horas abre o detalhe ("Limite de aviso: 42h" / "30 min acima do limite") — funciona por toque no celular!
+      const hoursBtn = chip.querySelector('.stat-hours-trigger');
+      hoursBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const alreadyOpen = Boolean(this.openHoursDetailEmp && (rules ? rules.normalizeName(this.openHoursDetailEmp) === norm : this.openHoursDetailEmp.toUpperCase() === norm));
+        document.querySelectorAll('#monthly-stats-grid .stat-hours-trigger').forEach(b => b.classList.remove('is-detail-open'));
+        if (alreadyOpen) {
+          this.openHoursDetailEmp = null;
+          this.renderHoursDetailBar(null);
+        } else {
+          this.openHoursDetailEmp = emp.name;
+          hoursBtn.classList.add('is-detail-open');
+          this.renderHoursDetailBar(detailPayload);
+        }
+      });
+
+      // Tocar/clicar no nome/card destaca os dias do colaborador (e tocar novamente volta à equipe inteira)
+      chip.addEventListener('click', () => this.toggleSummaryEmployeeHighlight(emp.name));
+      chip.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.toggleSummaryEmployeeHighlight(emp.name);
+        }
+      });
+
+      statsContainer.appendChild(chip);
+    });
+
+    this.renderHoursDetailBar(activeDetailPayload);
   }
 
   renderHolidaysFooter() {

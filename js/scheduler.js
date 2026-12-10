@@ -13,7 +13,7 @@ const L2ScheduleRules = {
   STORE_ID: 'loja2',
   REGIME: '5x2',
   EFFECTIVE_FROM: '2026-12',
-  WEEKLY_LIMIT_MINUTES: 40 * 60, // 2400 minutos (40h00 exatas não disparam aviso; 40h01 dispara)
+  WEEKLY_LIMIT_MINUTES: 42 * 60, // 2520 minutos (42h00 exatas ficam normais; 42h01 dispara aviso para fixos)
   WEEKDAY_NAMES: ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'],
 
   normalizeName(name) {
@@ -296,6 +296,12 @@ const L2ScheduleRules = {
   },
 
   DEFAULT_OPERATING_HOURS: { start: '07:00', end: '22:00' },
+
+  formatExcessMinutesLabel(excessMinutes) {
+    const mins = Math.max(0, Math.round(Number(excessMinutes) || 0));
+    if (mins < 60) return `${mins} min`;
+    return this.formatMinutesToLabel(mins);
+  },
 
   formatMinutesToHHMM(totalMinutes) {
     if (totalMinutes === null || totalMinutes === undefined || !Number.isFinite(totalMinutes)) return '';
@@ -1985,9 +1991,11 @@ class L2ScheduleValidator {
         // Conta como folga APENAS datas explicitamente registradas como folga;
         // férias são tratadas como afastamento para evitar aviso indevido.
         // Dias já gerados sem atribuição NÃO completam as duas folgas do 5x2!
+        // Se parte da semana ainda não tiver escala gerada, não acusa falta de folga com base nesses dias não gerados.
         const effectiveRestCount = explicitOffDates.length + vacationDates.length;
+        const canStillReachTwoOff = (ungeneratedDates.length > 0 && unassignedDates.length === 0 && (effectiveRestCount + ungeneratedDates.length) >= 2);
 
-        if (effectiveRestCount < 2) {
+        if (effectiveRestCount < 2 && !canStillReachTwoOff) {
           const folgasNum = explicitOffDates.length;
           const folgasTxt = folgasNum === 0
             ? 'nenhuma das 2 folgas (0 de 2)'
@@ -2014,10 +2022,9 @@ class L2ScheduleValidator {
             message += ` Semana incompleta: parte da semana (${rangeText}) ainda não foi gerada.`;
           }
 
-          const isOnlyIncomplete = (unassignedDates.length === 0 && ungeneratedDates.length > 0 && workedDaysCount < 6);
           warnings.push({
             code: 'LOW_DAYS_OFF',
-            severity: (folgasNum === 0 && !isOnlyIncomplete) ? 'error' : 'warning',
+            severity: (folgasNum === 0 && ungeneratedDates.length === 0) ? 'error' : 'warning',
             employeeName: emp.name,
             weekStart: weekDates[0].dateKey,
             weekEnd: weekDates[6].dateKey,
@@ -2030,11 +2037,11 @@ class L2ScheduleValidator {
           });
         }
 
-        // AVISO C: Mais de 40h na semana (2400 min = 40h00 OK; 2401 min = 40h01 avisa!)
+        // AVISO C: Mais de 42h na semana para fixos (2520 min = 42h00 normal; 2521 min = 42h01 avisa!)
         if (weekNetMinutes > L2ScheduleRules.WEEKLY_LIMIT_MINUTES) {
           const excessMinutes = weekNetMinutes - L2ScheduleRules.WEEKLY_LIMIT_MINUTES;
           const totalLabel = L2ScheduleRules.formatMinutesToLabel(weekNetMinutes);
-          const excessLabel = L2ScheduleRules.formatMinutesToLabel(excessMinutes);
+          const excessLabel = L2ScheduleRules.formatExcessMinutesLabel(excessMinutes);
           warnings.push({
             code: 'WEEKLY_OVERTIME',
             severity: 'error',
@@ -2043,10 +2050,26 @@ class L2ScheduleValidator {
             weekEnd: weekDates[6].dateKey,
             totalMinutes: weekNetMinutes,
             excessMinutes,
-            message: `${emp.name} está escalado(a) para ${totalLabel} na semana de ${monBr} a ${sunBr}, ${excessLabel} acima das 40h.`
+            message: `${emp.name} está escalado(a) para ${totalLabel} na semana de ${monBr} a ${sunBr}, ${excessLabel} acima das 42h.`
           });
         }
       });
+
+      const ungenInWeek = weekDates.filter(wd => !this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      const genInWeek = weekDates.filter(wd => this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      if (ungenInWeek.length > 0 && genInWeek.length > 0) {
+        const firstUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[0].dateKey);
+        const lastUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[ungenInWeek.length - 1].dateKey);
+        const rangeText = firstUng === lastUng ? firstUng : `${firstUng} a ${lastUng}`;
+        warnings.push({
+          code: 'INCOMPLETE_WEEK',
+          severity: 'warning',
+          weekStart: weekDates[0].dateKey,
+          weekEnd: weekDates[6].dateKey,
+          ungeneratedDates: ungenInWeek.map(wd => wd.dateKey),
+          message: `Semana incompleta (${monBr} a ${sunBr}): parte da semana (${rangeText}) ainda não foi gerada — totais parciais.`
+        });
+      }
     });
 
     // =========================================================================
