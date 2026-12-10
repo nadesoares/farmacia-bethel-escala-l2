@@ -63,7 +63,7 @@ Ordem: **Abertura / Intermediário / Fechamento** (descontando folgas e férias)
 
 
 ## 6. Aba Detalhado, Horários Livres e Cobertura da Farmácia
-- **Aba Detalhado (semanal)**: exibe uma semana por vez (Segunda a Domingo no Admin; Domingo a Sábado no Público) com nomes, horários e intervalos visíveis diretamente dentro de cada dia, destaque discreto em Hoje e suporte à virada de mês e ano.
+- **Aba Detalhado (semanal)**: exibe uma semana por vez (Domingo a Sábado no Admin e no Público, mantendo o cálculo semanal 5x2 de Segunda a Domingo no rodapé ("Resumo da escala · Seg DD/MM a Dom DD/MM") e nos avisos) com nomes, horários e intervalos visíveis diretamente dentro de cada dia, destaque discreto em Hoje e suporte à virada de mês e ano.
 - **Horários Livres com Precisão de Minutos**: cada colaborador aceita modo Contínuo (entrada, intervalo, retorno, saída) ou 2 Períodos (turno quebrado), permitindo períodos consecutivos (ex.: 13:00 → 13:00 sem sobreposição nem lacuna) e bloqueando sobreposições ou ordem inválida.
 - **Cobertura da Farmácia (Admin)**: valida cobertura minuto a minuto durante o expediente (padrão 07:00 às 22:00 ou horário específico da data), contando fixos e plantonistas ativos, descontando intervalos, lacunas de turno quebrado, folgas e férias. Exibe prévia antes de salvar e aviso no próprio dia da aba Detalhado (somente Admin, permitindo salvar).
 

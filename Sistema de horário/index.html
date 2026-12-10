@@ -232,7 +232,7 @@
         <!-- Modern Calendar Grid (Scroll Horizontal/Vertical + Pinch Zoom no Mobile) -->
         <div id="calendar-scroll-viewport" class="calendar-scroll-viewport">
           <div class="calendar-table">
-            <!-- Day of Week Headers (Dinâmico: Dom-Sáb no público, Seg-Dom no admin) -->
+            <!-- Day of Week Headers (Padrão tradicional Domingo a Sábado no Admin e no Público) -->
             <div id="calendar-header-row" class="calendar-header-row">
               <div class="col-header weekend-col">DOMINGO</div>
               <div class="col-header weekday-col">SEGUNDA</div>
@@ -3603,7 +3603,7 @@ class L2ScheduleValidator {
     if (isWorking) status = 'WORKED';
     else if (isVacation) status = 'VACATION';
     else if (isExplicitDayOff) status = 'EXPLICIT_DAY_OFF';
-    else if (monthHasSchedule || Boolean(dayData)) status = 'UNASSIGNED';
+    else if (monthHasSchedule && Boolean(dayData)) status = 'UNASSIGNED';
 
     return {
       monthHasSchedule,
@@ -3853,8 +3853,12 @@ class L2ScheduleValidator {
         }
       });
 
-      const ungenInWeek = weekDates.filter(wd => !this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
-      const genInWeek = weekDates.filter(wd => this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      const isDateGen = (wd) => {
+        const ym = wd.dateKey.slice(0, 7);
+        return this.hasScheduleDataForMonth(schedulesMap, ym) && Boolean(this.getDayFromSchedulesMap(schedulesMap, wd.dateKey));
+      };
+      const ungenInWeek = weekDates.filter(wd => !isDateGen(wd));
+      const genInWeek = weekDates.filter(wd => isDateGen(wd));
       if (ungenInWeek.length > 0 && genInWeek.length > 0) {
         const firstUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[0].dateKey);
         const lastUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[ungenInWeek.length - 1].dateKey);
@@ -5168,44 +5172,23 @@ class CalendarManager {
     if (!gridEl) return;
     gridEl.innerHTML = '';
 
-    const isAdmin = this.store.isAdmin();
-
-    // Dinâmico: Admin vê Seg-Dom (fins de semana juntos). Público vê Dom-Sáb (padrão tradicional)
+    // Padrão tradicional de calendário: Domingo a Sábado tanto no Admin quanto no Público
     const headerRowEl = document.getElementById('calendar-header-row');
     if (headerRowEl) {
-      if (isAdmin) {
-        headerRowEl.innerHTML = `
-          <div class="col-header weekday-col">SEGUNDA</div>
-          <div class="col-header weekday-col">TERÇA</div>
-          <div class="col-header weekday-col">QUARTA</div>
-          <div class="col-header weekday-col">QUINTA</div>
-          <div class="col-header weekday-col">SEXTA</div>
-          <div class="col-header weekend-col">SÁBADO</div>
-          <div class="col-header weekend-col">DOMINGO</div>
-        `;
-      } else {
-        headerRowEl.innerHTML = `
-          <div class="col-header weekend-col">DOMINGO</div>
-          <div class="col-header weekday-col">SEGUNDA</div>
-          <div class="col-header weekday-col">TERÇA</div>
-          <div class="col-header weekday-col">QUARTA</div>
-          <div class="col-header weekday-col">QUINTA</div>
-          <div class="col-header weekday-col">SEXTA</div>
-          <div class="col-header weekend-col">SÁBADO</div>
-        `;
-      }
+      headerRowEl.innerHTML = `
+        <div class="col-header weekend-col">DOMINGO</div>
+        <div class="col-header weekday-col">SEGUNDA</div>
+        <div class="col-header weekday-col">TERÇA</div>
+        <div class="col-header weekday-col">QUARTA</div>
+        <div class="col-header weekday-col">QUINTA</div>
+        <div class="col-header weekday-col">SEXTA</div>
+        <div class="col-header weekend-col">SÁBADO</div>
+      `;
     }
 
     const firstDayDate = new Date(this.currentYear, this.currentMonth - 1, 1);
     const totalDaysInMonth = new Date(this.currentYear, this.currentMonth, 0).getDate();
-
-    let firstDayIndex;
-    if (isAdmin) {
-      firstDayIndex = firstDayDate.getDay() - 1;
-      if (firstDayIndex === -1) firstDayIndex = 6;
-    } else {
-      firstDayIndex = firstDayDate.getDay();
-    }
+    const firstDayIndex = firstDayDate.getDay();
 
     for (let i = 0; i < firstDayIndex; i++) {
       const emptyCell = document.createElement('div');
@@ -6480,15 +6463,39 @@ class CalendarManager {
     const anchor = this.detailedAnchorDate || new Date();
     const base = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
     const dow = base.getDay();
-    const isAdmin = this.store.isAdmin();
 
-    // Admin: Segunda a Domingo | Público: Domingo a Sábado
-    const diffToStart = isAdmin ? (dow === 0 ? 6 : dow - 1) : dow;
-    const startDate = new Date(base.getFullYear(), base.getMonth(), base.getDate() - diffToStart);
+    // Visualização unificada (Admin e Público): Domingo a Sábado
+    const startDate = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow);
 
     const list = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+      const y = d.getFullYear();
+      const m = d.getMonth() + 1;
+      const day = d.getDate();
+      list.push({
+        date: d,
+        dateKey: `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+        yearMonthKey: `${y}-${String(m).padStart(2, '0')}`,
+        dayOfWeek: d.getDay(),
+        dayNumber: day,
+        month: m,
+        year: y
+      });
+    }
+    return list;
+  }
+
+  /**
+   * Semana operacional/trabalhista da 5x2 (Segunda a Domingo) correspondente à semana visual (Domingo a Sábado).
+   * Ex.: quando a tela exibe Dom 06/12 a Sáb 12/12, a semana operacional da 5x2 é Seg 07/12 a Dom 13/12.
+   */
+  getDetailedOperationalWeekDates() {
+    const visualWeek = this.getDetailedWeekDates();
+    const mondayDate = visualWeek[1]?.date || new Date();
+    const list = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(mondayDate.getFullYear(), mondayDate.getMonth(), mondayDate.getDate() + i);
       const y = d.getFullYear();
       const m = d.getMonth() + 1;
       const day = d.getDate();
@@ -7016,22 +7023,29 @@ class CalendarManager {
   }
 
   renderWeeklySummaryStats(statsContainer, titleEl, incompleteBadge, rules, validator) {
-    const weekDates = this.getDetailedWeekDates();
+    // Regra 5x2: cálculo semanal sempre de Segunda a Domingo (ex.: tela Dom 06/12–Sáb 12/12 -> Resumo Seg 07/12 a Dom 13/12)
+    const weekDates = this.getDetailedOperationalWeekDates();
     const allSchedules = this.store.getAllSchedules() || {};
     const limitMinutes = rules?.WEEKLY_LIMIT_MINUTES || (42 * 60);
+
+    const isDateGenerated = (wd) => {
+      const ym = wd.yearMonthKey;
+      const hasMonth = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(allSchedules[ym]?.days);
+      return Boolean(hasMonth && allSchedules[ym]?.days?.[wd.dateKey]);
+    };
 
     let generatedDaysCount = 0;
     let ungeneratedDaysCount = 0;
     weekDates.forEach(wd => {
-      const ym = wd.yearMonthKey;
-      const hasMonth = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(allSchedules[ym]?.days);
-      if (hasMonth) generatedDaysCount++;
+      if (isDateGenerated(wd)) generatedDaysCount++;
       else ungeneratedDaysCount++;
     });
 
     const isIncompleteWeek = (ungeneratedDaysCount > 0);
+    const monBr = rules ? rules.formatDateBrShort(weekDates[0].dateKey) : weekDates[0].dateKey;
+    const sunBr = rules ? rules.formatDateBrShort(weekDates[6].dateKey) : weekDates[6].dateKey;
     if (titleEl) {
-      titleEl.textContent = isIncompleteWeek ? 'Resumo da Semana (Parcial):' : 'Resumo da Semana:';
+      titleEl.textContent = `Resumo da escala · Seg ${monBr} a Dom ${sunBr}`;
     }
     if (incompleteBadge) {
       incompleteBadge.classList.toggle('hidden', !isIncompleteWeek);
@@ -7085,8 +7099,8 @@ class CalendarManager {
 
       weekDates.forEach(wd => {
         const ym = wd.yearMonthKey;
-        const monthGen = validator ? validator.hasScheduleDataForMonth(allSchedules, ym) : Boolean(allSchedules[ym]?.days);
         const day = allSchedules[ym]?.days?.[wd.dateKey];
+        const monthGen = isDateGenerated(wd);
         const normalized = day?.slots ? this.normalizeDaySlots(day.slots) : [[], [], []];
         const onVacCalendar = Boolean(this.store.isEmployeeOnVacationOnDate?.(emp, wd.dateKey));
 

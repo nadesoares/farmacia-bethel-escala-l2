@@ -1805,7 +1805,7 @@ class L2ScheduleValidator {
     if (isWorking) status = 'WORKED';
     else if (isVacation) status = 'VACATION';
     else if (isExplicitDayOff) status = 'EXPLICIT_DAY_OFF';
-    else if (monthHasSchedule || Boolean(dayData)) status = 'UNASSIGNED';
+    else if (monthHasSchedule && Boolean(dayData)) status = 'UNASSIGNED';
 
     return {
       monthHasSchedule,
@@ -2055,8 +2055,12 @@ class L2ScheduleValidator {
         }
       });
 
-      const ungenInWeek = weekDates.filter(wd => !this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
-      const genInWeek = weekDates.filter(wd => this.hasScheduleDataForMonth(schedulesMap, wd.dateKey.slice(0, 7)));
+      const isDateGen = (wd) => {
+        const ym = wd.dateKey.slice(0, 7);
+        return this.hasScheduleDataForMonth(schedulesMap, ym) && Boolean(this.getDayFromSchedulesMap(schedulesMap, wd.dateKey));
+      };
+      const ungenInWeek = weekDates.filter(wd => !isDateGen(wd));
+      const genInWeek = weekDates.filter(wd => isDateGen(wd));
       if (ungenInWeek.length > 0 && genInWeek.length > 0) {
         const firstUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[0].dateKey);
         const lastUng = L2ScheduleRules.formatDateBrShort(ungenInWeek[ungenInWeek.length - 1].dateKey);
